@@ -197,7 +197,14 @@ function tryToolCall(text) {
   return null;
 }
 
-const runTool = makeExecutor(guard, TOOLS);
+let currentTranscript = '';
+const pendingActions = [];   // { id, tool, effect, transcript, ts, status }
+const runTool = makeExecutor(guard, TOOLS, ({ tool, reason, effect }) => {
+  if (reason === 'approval_required_or_expired') {
+    pendingActions.unshift({ id: 'p' + Date.now().toString(36), tool, effect, transcript: currentTranscript, ts: Date.now(), status: 'pending' });
+    if (pendingActions.length > 20) pendingActions.length = 20;
+  }
+});
 
 // ------------------------------------------------------------- agent loop ---
 async function agentTurn(text, onSentence) {
@@ -314,6 +321,7 @@ function makeSpeaker(event) {
 
 ipcMain.on('respond', (event, text) => {
   const spk = makeSpeaker(event);
+  currentTranscript = text;
   agentTurn(text, (s) => spk.enqueue(s))
     .then(async (finalText) => {
       mem.appendTurn(text, finalText);
@@ -362,10 +370,28 @@ ipcMain.handle('board', () => {
     killed: guard.killed,
     mode: guard.mode,
     dryRun: guard.dryRun,
+    quiet: guard.quiet,
+    streak: guard.streakDays(),
     activity: guard.recentAudit(25),
-    needsReview: mem.pendingList().length > 0,
+    needsReview: mem.pendingList().length > 0 || pendingActions.length > 0,
     pending: mem.pendingList().length,
+    pendingActions: pendingActions.map(a => ({ id: a.id, tool: a.tool, effect: a.effect, transcript: a.transcript, ts: a.ts, status: a.status })),
   };
+});
+ipcMain.handle('quiet-toggle', () => { guard.setQuiet(!guard.quiet.enabled); return guard.quiet; });
+ipcMain.handle('pending-actions', () => pendingActions);
+ipcMain.handle('approve-action', (_e, id) => {
+  const a = pendingActions.find(x => x.id === id);
+  if (!a) return { ok: false, error: 'not found' };
+  a.status = 'approved';
+  guard.grantApproval(a.tool, 30);
+  return { ok: true };
+});
+ipcMain.handle('deny-action', (_e, id) => {
+  const i = pendingActions.findIndex(x => x.id === id);
+  if (i === -1) return { ok: false, error: 'not found' };
+  pendingActions.splice(i, 1);
+  return { ok: true };
 });
 
 // ---------------------------------------------------------------- window ---

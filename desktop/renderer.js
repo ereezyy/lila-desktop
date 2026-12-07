@@ -571,13 +571,23 @@ Promise.all([loadConfig(), initMic()])
       const ticker = (b.activity || []).slice().reverse().map((a) =>
         `<div>${new Date(a.ts).toLocaleTimeString()} · ${a.event}${a.tool ? ' · ' + a.tool : ''}${a.reason ? ' · ' + a.reason : ''}</div>`
       ).join('');
+      const pa = (b.pendingActions || []).map((a) =>
+        `<div style="padding:4px 0;border-bottom:1px solid rgba(255,255,255,.06)">
+          <b>${a.tool}</b> — ${a.effect}<br>
+          <span style="color:#9a9aa5">heard: "${a.transcript}"</span><br>
+          ${a.status === 'pending' ? `<button class="pa-approve" data-id="${a.id}" style="margin-right:6px;background:#2f9e5f;border:0;border-radius:6px;color:#fff;padding:3px 8px;cursor:pointer">Approve</button><button class="pa-deny" data-id="${a.id}" style="background:#e5484d;border:0;border-radius:6px;color:#fff;padding:3px 8px;cursor:pointer">Deny</button>` : '<span style="color:#7adf8a">approved ✓</span>'}
+        </div>`
+      ).join('');
       el.innerHTML = `
         <h4>Scoreboard ${badge}</h4>
         <div class="row"><span class="k">Tasks</span><span class="v">${b.tasks.open} open · ${b.tasks.running} running · ${b.tasks.done} done</span></div>
         <div class="row"><span class="k">Budget</span><span class="v">$${b.budget.spent.toFixed(4)} / $${b.budget.dailyCap} — $${b.budget.remaining.toFixed(2)} left</span></div>
         <div class="row"><span class="k">Model</span><span class="v">${b.model.chat}<br>${b.model.memory}<br>${b.model.stt}</span></div>
         <div class="row"><span class="k">Mode</span><span class="v">${b.mode}${b.dryRun ? ' · DRY-RUN' : ''}</span></div>
+        <div class="row"><span class="k">Streak</span><span class="v">${b.streak}d clean</span></div>
+        <div class="row"><span class="k">Quiet</span><span class="v"><button id="quietbtn" style="background:rgba(255,255,255,.1);border:1px solid rgba(255,255,255,.2);border-radius:6px;color:#eee;padding:2px 8px;cursor:pointer">${b.quiet && b.quiet.enabled ? 'ON' : 'OFF'}</button></span></div>
         <div class="row"><span class="k">Pending consent</span><span class="v">${b.pending}</span></div>
+        ${pa ? `<h4>Pending actions (review transcript)</h4>${pa}` : ''}
         <h4>Activity</h4>
         <div id="ticker">${ticker || '<div>no activity yet</div>'}</div>
         <button id="panic">${b.killed ? '⚠ FROZEN — click to unfreeze' : '🛑 PANIC — freeze all automation'}</button>
@@ -586,6 +596,10 @@ Promise.all([loadConfig(), initMic()])
         if (b.killed) await window.api.unkill(); else await window.api.kill('panic button');
         refreshBoard();
       });
+      const qb = document.getElementById('quietbtn');
+      if (qb) qb.addEventListener('click', async () => { await window.api.quietToggle(); refreshBoard(); });
+      el.querySelectorAll('.pa-approve').forEach((btn) => btn.addEventListener('click', async () => { await window.api.approveAction(btn.dataset.id); refreshBoard(); }));
+      el.querySelectorAll('.pa-deny').forEach((btn) => btn.addEventListener('click', async () => { await window.api.denyAction(btn.dataset.id); refreshBoard(); }));
     } catch (e) { console.error('board refresh error:', e); }
   }
   setInterval(refreshBoard, 5000);

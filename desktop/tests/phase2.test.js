@@ -60,6 +60,16 @@ test('consent gating: private needs consent, illegal rejected', async () => {
   assert.strictEqual(m.load().memories.length, 1, 'illegal content stored');
 });
 
+test('age-of-minor variants all rejected, adults not over-blocked', async () => {
+  const m = new Memory(tmp());
+  for (const t of ['13 years old', '13-year-old', '13 year old', '13yo', '17 years old', '5 year old']) {
+    const r = await m.remember('involved with someone ' + t);
+    assert.strictEqual(r.rejected, 'illegal', `variant not rejected: ${t}`);
+  }
+  assert.ok((await m.remember('18 years old')).ok, '18 over-blocked');
+  assert.ok((await m.remember('21 years old')).ok, '21 over-blocked');
+});
+
 test('retrieval: pinned fact surfaces', async () => {
   const m = new Memory(tmp());
   const a = await m.remember('the capital of France is Paris');

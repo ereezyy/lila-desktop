@@ -2,7 +2,7 @@
 // Every tool call flows through guard.check() before the tool's run() is invoked.
 const TOOL_META = require('./toolmeta');
 
-function makeExecutor(guard, tools) {
+function makeExecutor(guard, tools, onBlock) {
   return async function runTool(name, args) {
     const t = tools[name];
     if (!t) return `Error: unknown tool "${name}".`;
@@ -10,6 +10,7 @@ function makeExecutor(guard, tools) {
     const gate = guard.check(meta);
     if (!gate.allow) {
       if (gate.dryRun) return `[dry-run] would ${gate.wouldDo}.`;
+      if (onBlock) onBlock({ tool: name, reason: gate.reason, effect: meta.effect || name, risk: meta.risk });
       return `[blocked: ${gate.reason}] ${meta.effect || name}`;
     }
     const start = Date.now();

@@ -17,4 +17,7 @@ contextBridge.exposeInMainWorld('api', {
   setMode: (mode) => ipcRenderer.invoke('guard-set-mode', mode),
   setDryRun: (v) => ipcRenderer.invoke('guard-set-dryrun', v),
   approve: (tool, minutes) => ipcRenderer.invoke('guard-approve', tool, minutes),
+  quietToggle: () => ipcRenderer.invoke('quiet-toggle'),
+  approveAction: (id) => ipcRenderer.invoke('approve-action', id),
+  denyAction: (id) => ipcRenderer.invoke('deny-action', id),
 });

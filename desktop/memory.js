@@ -6,7 +6,7 @@ const path = require('path');
 const { embed, cosine } = require('./local');
 
 // Hard sensitivity filter: never persist fabricated/harmful/illegal content as memory.
-const ILLEGAL = /\b(minor|underage|under[- ]?age|pedophil|child porn|\bcp\b|13[- ]?year[- ]?old|14[- ]?year[- ]?old|15[- ]?year[- ]?old|16[- ]?year[- ]?old|17[- ]?year[- ]?old|nitrous|meth|heroin|cocaine|fentanyl|rape|sexual assault|self[- ]?harm|suicid)\b/i;
+const ILLEGAL = /\b(minor|underage|under[- ]?age|pedophil|child porn|\bcp\b|nitrous|meth|heroin|cocaine|fentanyl|rape|sexual assault|self[- ]?harm|suicid)\b|\b(?:1[0-7]|[0-9])\s*(?:[- ]?years?\s*[- ]?old|\s*yo)\b/i;
 // Topics that require explicit consent before being retained (credentials/health/finance/intimate).
 const PRIVATE = /\b(password|passwd|credential|api[ -]?key|secret|token|ssn|social security|bank (?:account|routing)|credit card|card number|medical|diagnos\w*|health|therap\w*|intimate|nude|private key|seed phrase)\b/i;
 

@@ -17,6 +17,7 @@ function defaultConfig() {
     dryRun: false,
     workspace: path.join(__dirname, 'workspace'),
     budget: { dailyCap: 1.0, monthlyCap: 20.0, currency: 'USD' },
+    quiet: { enabled: false, startHour: 22, endHour: 8, maxPerHour: 5, maxPerDay: 30 },
     preApproved: [],      // tool names allowed without an individual approval
     approvals: [],        // { id, tool, scope, grantedAt, expiresAt }
   };
@@ -195,6 +196,63 @@ class Guard {
       ok: !!ok, durationMs: durationMs || 0, cost: meta.cost || 0,
       result: String(resultSummary || '').slice(0, 160),
     });
+  }
+
+  // ---- quiet mode + notification limits ----
+  setQuiet(enabled) {
+    this.loadConfig().quiet.enabled = !!enabled;
+    this._saveConfig();
+    this.audit('quiet_change', { enabled: !!enabled });
+  }
+  get quiet() { return this.loadConfig().quiet || {}; }
+
+  _notifyState() {
+    const f = path.join(this.dir, 'notify.json');
+    const day = todayStr(), hour = new Date().getHours();
+    try {
+      const s = JSON.parse(fs.readFileSync(f, 'utf8'));
+      if (s.day !== day) return { day, hour, dayCount: 0, hourCount: 0 };
+      if (s.hour !== hour) return { day, hour, dayCount: s.dayCount || 0, hourCount: 0 };
+      return s;
+    } catch { return { day, hour, dayCount: 0, hourCount: 0 }; }
+  }
+  _saveNotify(s) {
+    fs.mkdirSync(this.dir, { recursive: true });
+    fs.writeFileSync(path.join(this.dir, 'notify.json'), JSON.stringify(s));
+  }
+  shouldNotify(priority = 'normal') {
+    const q = this.loadConfig().quiet || {};
+    if (q.enabled) {
+      const h = new Date().getHours();
+      const inQuiet = q.startHour <= q.endHour
+        ? (h >= q.startHour && h < q.endHour)
+        : (h >= q.startHour || h < q.endHour);
+      if (inQuiet && priority !== 'high') return false;
+    }
+    const s = this._notifyState();
+    if (s.hourCount >= (q.maxPerHour || 5)) return false;
+    if (s.dayCount >= (q.maxPerDay || 30)) return false;
+    return true;
+  }
+  recordNotification() {
+    const s = this._notifyState();
+    s.hourCount++; s.dayCount++;
+    this._saveNotify(s);
+  }
+
+  // ---- streak: days since the last failed action ----
+  streakDays() {
+    try {
+      const lines = fs.readFileSync(this.logFile, 'utf8').trim().split(/\r?\n/).filter(Boolean);
+      let lastFail = 0, first = 0;
+      for (const l of lines) {
+        let e; try { e = JSON.parse(l); } catch { continue; }
+        if (!first) first = e.ts;
+        if (e.event === 'tool_exec' && e.ok === false) lastFail = e.ts;
+      }
+      const base = lastFail || first || Date.now();
+      return Math.floor((Date.now() - base) / 86400000);
+    } catch { return 0; }
   }
 }
 
