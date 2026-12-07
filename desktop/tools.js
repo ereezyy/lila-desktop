@@ -138,8 +138,15 @@ function buildTools(env, ctx = {}) {
     args: { command: 'string' },
     run: ({ command }) => {
       if (env.LILA_SHELL !== '1') return { error: 'shell access is disabled (set LILA_SHELL=1 to enable)' };
+      const ws = ctx.workspace;
+      if (ws) {
+        fs.mkdirSync(ws, { recursive: true });
+        // naive escape guard: refuse commands referencing absolute paths outside the workspace
+        const abs = String(command).match(/[A-Za-z]:[\\/]|(?:[\\/])(?:Users|Windows|Program Files|ProgramData|hermes-work)(?:[\\/])/g);
+        if (abs) return { error: 'command references a path outside the scoped workspace — blocked' };
+      }
       return new Promise((resolve) => {
-        exec(command, { timeout: 30000, maxBuffer: 1024 * 1024, windowsHide: true }, (err, stdout, stderr) => {
+        exec(command, { timeout: 30000, maxBuffer: 1024 * 1024, windowsHide: true, cwd: ws || undefined }, (err, stdout, stderr) => {
           resolve({ code: err ? err.code : 0, stdout: (stdout || '').slice(0, 4000), stderr: (stderr || '').slice(0, 2000) });
         });
       });

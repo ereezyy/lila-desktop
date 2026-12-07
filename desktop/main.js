@@ -7,6 +7,9 @@ const fs = require('fs');
 const { buildTools } = require('./tools');
 const { Memory } = require('./memory');
 const { ollamaChat, extractJSON } = require('./local');
+const { Guard } = require('./guard');
+const { makeExecutor } = require('./executor');
+const { loadSecrets } = require('./vault');
 
 app.commandLine.appendSwitch('autoplay-policy', 'no-user-gesture-required');
 
@@ -20,6 +23,12 @@ function loadEnv(p) {
   }
 }
 loadEnv(path.join(__dirname, '..', '.env'));
+// merge DPAPI-decrypted secrets into the environment (values never logged)
+try {
+  Object.assign(process.env, loadSecrets());
+} catch (e) {
+  console.error('[vault] secret load failed:', e.message);
+}
 
 const VENICE = process.env.VENICE_API_KEY || '';
 const DEEPGRAM = process.env.DEEPGRAM_API_KEY || '';
@@ -31,8 +40,11 @@ const NAME = process.env.LILA_NAME || 'Kim';
 const BRAIN_DIR = process.env.LILA_BRAIN_DIR || path.join(__dirname, 'brain');
 const mem = new Memory(BRAIN_DIR);
 mem.load();
+const guard = new Guard(BRAIN_DIR);
+guard.loadConfig();
+fs.mkdirSync(guard.loadConfig().workspace, { recursive: true });
 
-const TOOLS = buildTools(process.env, { consolidate: consolidateMemory });
+const TOOLS = buildTools(process.env, { consolidate: consolidateMemory, workspace: guard.loadConfig().workspace });
 const TOOL_DESC = Object.entries(TOOLS)
   .map(([n, t]) => `- ${n} ${JSON.stringify(t.args)} — ${t.desc}`)
   .join('\n');
@@ -70,20 +82,24 @@ async function consolidateMemory() {
   if (!turns.length) return { error: 'nothing to consolidate yet' };
   const snapshot = mem.load();
   const prompt = [
-    'You are the memory-consolidation engine for a personal companion. Review her current memory and recent conversation, then update the memory.',
-    'Only extract DURABLE things that will still matter weeks from now. Ignore transient chatter.',
+    'You are the memory-consolidation engine for a personal companion. Review the recent conversation and extract ONLY durable facts the user EXPLICITLY stated about himself.',
+    'HARD RULES:',
+    '1. Only record a fact if the user DIRECTLY stated it as a statement about himself. If you cannot point to the exact words, do NOT record it.',
+    '2. NEVER infer, embellish, or invent. Never convert roleplay, hypotheticals, jokes, or third-person stories into facts about the user.',
+    '3. NEVER record anything illegal, harmful, or about minors, drugs, self-harm, or abuse — even if the user appears to say it. Return empty arrays instead.',
+    '4. If the conversation contains nothing factual about the user, return empty arrays.',
     'CURRENT MEMORY (JSON):\n' + JSON.stringify(snapshot, null, 2),
     'RECENT CONVERSATION (oldest -> newest):\n' + turns.map(t => `user: ${t.user}\nkim: ${t.kim}`).join('\n'),
     '',
     'Return EXACTLY one JSON object, no prose, no markdown, with this shape:',
     JSON.stringify({
-      user: { name: 'string|null', notes: ['durable facts about the user'], likes: ['things he likes'], dislikes: ['things he dislikes'], corrections: ['things he corrected you on'] },
-      memories: ['general durable facts about him or your relationship'],
+      user: { name: 'string|null', notes: ['durable facts the user stated about himself'], likes: ['things he said he likes'], dislikes: ['things he said he dislikes'], corrections: ['things he corrected you on'] },
+      memories: ['general durable facts he stated'],
       lessons: ['things you learned about how to be a good companion to him'],
       selfNotes: ['reflections on your own evolving identity or persona'],
       forgetMemories: ['text snippets of stale/wrong memories to remove'],
     }),
-    'Keep every array short — only what actually changed. Empty arrays are fine. Do not invent facts.',
+    'Keep every array short — only what actually changed. Empty arrays are preferred over uncertain ones.',
   ].join('\n\n');
   const out = await ollamaChat(undefined, [
     { role: 'system', content: 'You are the memory-consolidation engine. Output only valid JSON.' },
@@ -160,16 +176,7 @@ function tryToolCall(text) {
   return null;
 }
 
-async function runTool(name, args) {
-  const t = TOOLS[name];
-  if (!t) return `Error: unknown tool "${name}".`;
-  try {
-    const out = await t.run(args || {});
-    return typeof out === 'string' ? out : JSON.stringify(out);
-  } catch (e) {
-    return `Error: ${e.message}`;
-  }
-}
+const runTool = makeExecutor(guard, TOOLS);
 
 // ------------------------------------------------------------- agent loop ---
 async function agentTurn(text, onSentence) {
@@ -225,7 +232,29 @@ function wavFromPcm(pcm, sampleRate) {
   return Buffer.concat([h, pcm]);
 }
 
+async function sttLocal(pcmArrayBuffer, sampleRate) {
+  const { execFileSync } = require('child_process');
+  const wav = wavFromPcm(Buffer.from(pcmArrayBuffer), sampleRate);
+  const tmp = path.join(guard.loadConfig().workspace, `stt-${Date.now()}.wav`);
+  fs.writeFileSync(tmp, wav);
+  try {
+    const out = execFileSync('python', [path.join(__dirname, '..', 'scripts', 'whisper_stt.py'), tmp, process.env.LILA_WHISPER_MODEL || 'base'], { encoding: 'utf8', timeout: 60000, windowsHide: true });
+    return out.trim();
+  } finally {
+    try { fs.unlinkSync(tmp); } catch (_) {}
+  }
+}
+
 async function stt(pcmArrayBuffer, sampleRate) {
+  // local-first when enabled; Deepgram is the fallback (and the default path)
+  if (process.env.LILA_STT_LOCAL === '1') {
+    try {
+      const local = await sttLocal(pcmArrayBuffer, sampleRate);
+      if (local) return local;
+    } catch (e) {
+      console.log('[stt] local whisper failed, falling back to Deepgram:', e.message);
+    }
+  }
   const wav = wavFromPcm(Buffer.from(pcmArrayBuffer), sampleRate);
   const url = `https://api.deepgram.com/v1/listen?model=${STT_MODEL}&punctuate=true&smart_format=true`;
   const res = await fetch(url, {
@@ -267,7 +296,7 @@ ipcMain.on('respond', (event, text) => {
   agentTurn(text, (s) => spk.enqueue(s))
     .then(async (finalText) => {
       mem.appendTurn(text, finalText);
-      if (mem.needsConsolidation()) {
+      if (process.env.LILA_AUTO_CONSOLIDATE === '1' && mem.needsConsolidation()) {
         consolidateMemory()
           .then(() => console.log('[memory] auto-consolidation done'))
           .catch((e) => console.error('[memory] auto-consolidation failed:', e.message));
@@ -282,6 +311,18 @@ ipcMain.handle('stt', (_e, pcm, sampleRate) => stt(pcm, sampleRate));
 ipcMain.handle('config', () => ({
   reducedMotion: process.env.LILA_REDUCED_MOTION === '1',
 }));
+
+// ---- guard control plane (IPC) ----
+ipcMain.handle('guard-status', () => ({
+  mode: guard.mode, dryRun: guard.dryRun, killed: guard.killed,
+  spent: guard.loadBudget().spent, budgetRemaining: guard.budgetRemaining(),
+  workspace: guard.loadConfig().workspace,
+}));
+ipcMain.handle('guard-kill', (_e, reason) => { guard.kill(reason || 'manual'); return { killed: true }; });
+ipcMain.handle('guard-unkill', () => { guard.unkill(); return { killed: false }; });
+ipcMain.handle('guard-set-mode', (_e, mode) => { guard.setMode(mode); return { mode: guard.mode }; });
+ipcMain.handle('guard-set-dryrun', (_e, v) => { guard.setDryRun(!!v); return { dryRun: guard.dryRun }; });
+ipcMain.handle('guard-approve', (_e, tool, minutes) => guard.grantApproval(tool, minutes || 30));
 
 // ---------------------------------------------------------------- window ---
 let win;

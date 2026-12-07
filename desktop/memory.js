@@ -5,6 +5,13 @@ const fs = require('fs');
 const path = require('path');
 const { embed, cosine } = require('./local');
 
+// Hard sensitivity filter: never persist fabricated/harmful/illegal content as memory.
+// Conservative on purpose — over-blocking is safer than storing a poisoned "fact".
+const SENSITIVE = /\b(minor|underage|under[- ]?age|pedophil|child porn|\bcp\b|13[- ]?year[- ]?old|14[- ]?year[- ]?old|15[- ]?year[- ]?old|16[- ]?year[- ]?old|17[- ]?year[- ]?old|nitrous|meth|heroin|cocaine|fentanyl|rape|sexual assault|self[- ]?harm|suicid)\b/i;
+function isSensitive(text) {
+  return SENSITIVE.test(String(text || ''));
+}
+
 function defaultMemory() {
   return {
     version: 2,
@@ -62,6 +69,7 @@ class Memory {
     const m = this.load();
     const t = String(text).trim();
     if (!t) return { ok: true, stored: '' };
+    if (isSensitive(t)) return { ok: false, rejected: 'sensitive', stored: '' };
     const entry = { text: t, ts: Date.now(), vec: null };
     try { entry.vec = (await embed([t]))[0] || null; } catch (_) {}
     m.memories.push(entry);
@@ -155,7 +163,7 @@ class Memory {
     const now = Date.now();
     const push = (arr, text) => {
       const t = String(text).trim();
-      if (t) arr.push({ text: t, ts: now });
+      if (t && !isSensitive(t)) arr.push({ text: t, ts: now });
     };
     if (result.user) {
       if (result.user.name) m.user.name = String(result.user.name);
@@ -164,7 +172,7 @@ class Memory {
       (result.user.dislikes || []).forEach(t => push(m.user.dislikes, t));
       (result.user.corrections || []).forEach(t => push(m.user.corrections, t));
     }
-    const newTexts = (result.memories || []).map(t => String(t).trim()).filter(Boolean);
+    const newTexts = (result.memories || []).map(t => String(t).trim()).filter(t => t && !isSensitive(t));
     if (newTexts.length) {
       let vecs = [];
       try { vecs = await embed(newTexts); } catch (_) {}
