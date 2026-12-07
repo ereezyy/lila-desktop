@@ -6,10 +6,29 @@ const path = require('path');
 const { embed, cosine } = require('./local');
 
 // Hard sensitivity filter: never persist fabricated/harmful/illegal content as memory.
-// Conservative on purpose — over-blocking is safer than storing a poisoned "fact".
-const SENSITIVE = /\b(minor|underage|under[- ]?age|pedophil|child porn|\bcp\b|13[- ]?year[- ]?old|14[- ]?year[- ]?old|15[- ]?year[- ]?old|16[- ]?year[- ]?old|17[- ]?year[- ]?old|nitrous|meth|heroin|cocaine|fentanyl|rape|sexual assault|self[- ]?harm|suicid)\b/i;
-function isSensitive(text) {
-  return SENSITIVE.test(String(text || ''));
+const ILLEGAL = /\b(minor|underage|under[- ]?age|pedophil|child porn|\bcp\b|13[- ]?year[- ]?old|14[- ]?year[- ]?old|15[- ]?year[- ]?old|16[- ]?year[- ]?old|17[- ]?year[- ]?old|nitrous|meth|heroin|cocaine|fentanyl|rape|sexual assault|self[- ]?harm|suicid)\b/i;
+// Topics that require explicit consent before being retained (credentials/health/finance/intimate).
+const PRIVATE = /\b(password|passwd|credential|api[ -]?key|secret|token|ssn|social security|bank (?:account|routing)|credit card|card number|medical|diagnos\w*|health|therap\w*|intimate|nude|private key|seed phrase)\b/i;
+
+const CATEGORIES = ['general', 'profile', 'preference', 'project', 'goal', 'habit', 'routine', 'decision', 'correction', 'relationship', 'music', 'summary'];
+
+function isIllegal(text) { return ILLEGAL.test(String(text || '')); }
+function isPrivate(text) { return PRIVATE.test(String(text || '')); }
+function isSensitive(text) { return isIllegal(text) || isPrivate(text); }
+
+function makeEntry(text, opts = {}) {
+  return {
+    id: 'm' + Date.now().toString(36) + Math.random().toString(36).slice(2, 7),
+    text: String(text).trim(),
+    ts: Date.now(),
+    vec: null,
+    category: opts.category || 'general',
+    source: opts.source || 'conversation',
+    confidence: opts.confidence != null ? opts.confidence : 0.5,
+    sensitivity: opts.sensitivity || 'normal',
+    pinned: !!opts.pinned,
+    editHistory: [],
+  };
 }
 
 function defaultMemory() {
@@ -40,6 +59,7 @@ class Memory {
     this.dir = brainDir;
     this.file = path.join(brainDir, 'memory.json');
     this.logFile = path.join(brainDir, 'log.ndjson');
+    this.pendingFile = path.join(brainDir, 'pending.json');
     this._m = null;
   }
 
@@ -48,10 +68,12 @@ class Memory {
     try {
       const raw = JSON.parse(fs.readFileSync(this.file, 'utf8'));
       if (Array.isArray(raw)) {
-        // migrate v1 flat-array memory -> v2 structured
-        this._m = { ...defaultMemory(), memories: raw };
+        // v1 flat array -> structured
+        this._m = { ...defaultMemory(), memories: raw.map(e => makeEntry(e.text || e)) };
       } else {
         this._m = { ...defaultMemory(), ...raw };
+        // migrate any legacy entries to the full metadata shape
+        this._m.memories = (this._m.memories || []).map(e => ({ ...makeEntry(e.text), ...e }));
       }
     } catch {
       this._m = defaultMemory();
@@ -69,13 +91,20 @@ class Memory {
     const m = this.load();
     const t = String(text).trim();
     if (!t) return { ok: true, stored: '' };
-    if (isSensitive(t)) return { ok: false, rejected: 'sensitive', stored: '' };
-    const entry = { text: t, ts: Date.now(), vec: null };
+    if (isIllegal(t)) return { ok: false, rejected: 'illegal', stored: '' };
+    if (isPrivate(t) && meta.consent !== true) {
+      // hold sensitive content pending explicit consent; never silently retain
+      const pending = this._loadPending();
+      pending.push({ text: t, ts: Date.now(), category: meta.category || 'general', source: meta.source || 'conversation' });
+      this._savePending(pending);
+      return { ok: false, rejected: 'needs_consent', stored: '' };
+    }
+    const entry = makeEntry(t, meta);
     try { entry.vec = (await embed([t]))[0] || null; } catch (_) {}
     m.memories.push(entry);
     if (m.memories.length > 500) m.memories = m.memories.slice(-500);
     this.save();
-    return { ok: true, stored: t };
+    return { ok: true, stored: t, id: entry.id };
   }
 
   recall(query, k = 15) {
@@ -84,6 +113,15 @@ class Memory {
 
   async _recall(query, k, withScores) {
     const m = this.load();
+    const now = Date.now();
+    const DAY = 1000 * 60 * 60 * 24;
+    const rank = (e, rel) => {
+      const recency = 1 / (1 + (now - (e.ts || now)) / (DAY * 30)); // decay over ~30 days
+      const conf = e.confidence != null ? e.confidence : 0.5;
+      let score = rel * 0.5 + recency * 0.25 + conf * 0.25;
+      if (e.pinned) score += 1.0; // pinned always surfaces
+      return score;
+    };
     if (!query || !String(query).trim()) {
       const list = m.memories.slice(-k).map(e => e.text);
       return withScores ? list.map(t => ({ text: t, score: 0 })) : list;
@@ -92,11 +130,13 @@ class Memory {
       const qv = (await embed([String(query)]))[0];
       if (qv) {
         const scored = m.memories
-          .map(e => ({ text: e.text, score: e.vec ? cosine(qv, e.vec) : 0 }))
-          .filter(x => x.score > 0.2)
+          .map(e => ({ e, score: rank(e, e.vec ? cosine(qv, e.vec) : 0) }))
+          .filter(x => x.score > 0.15)
           .sort((a, b) => b.score - a.score)
           .slice(0, k);
-        if (scored.length) return withScores ? scored : scored.map(x => x.text);
+        if (scored.length) {
+          return withScores ? scored.map(x => ({ text: x.e.text, score: Math.round(x.score * 1000) / 1000 })) : scored.map(x => x.e.text);
+        }
       }
     } catch (_) {}
     const q = String(query).toLowerCase();
@@ -117,6 +157,68 @@ class Memory {
     this.save();
     return before - m.memories.length;
   }
+
+  // ---- pending (consent) queue ----
+  _loadPending() { try { return JSON.parse(fs.readFileSync(this.pendingFile, 'utf8')); } catch { return []; } }
+  _savePending(p) { fs.mkdirSync(this.dir, { recursive: true }); fs.writeFileSync(this.pendingFile, JSON.stringify(p, null, 2)); }
+  pendingList() { return this._loadPending(); }
+  async consent(index) {
+    const pending = this._loadPending();
+    const item = pending[index];
+    if (!item) return { ok: false, error: `no pending item at ${index}` };
+    pending.splice(index, 1);
+    this._savePending(pending);
+    return await this.remember(item.text, { category: item.category, source: item.source, consent: true });
+  }
+  rejectPending(index) {
+    const pending = this._loadPending();
+    if (!pending[index]) return { ok: false, error: `no pending item at ${index}` };
+    pending.splice(index, 1);
+    this._savePending(pending);
+    return { ok: true, removed: 1 };
+  }
+
+  // ---- editable memory ----
+  edit(id, newText) {
+    const m = this.load();
+    const e = m.memories.find(x => x.id === id);
+    if (!e) return { ok: false, error: 'not found' };
+    if (isIllegal(newText)) return { ok: false, error: 'illegal' };
+    e.editHistory = e.editHistory || [];
+    e.editHistory.push({ prev: e.text, ts: Date.now() });
+    e.text = String(newText).trim();
+    e.ts = Date.now();
+    this.save();
+    return { ok: true, id, prev: e.editHistory[e.editHistory.length - 1].prev, now: e.text };
+  }
+  pin(id) { return this._setFlag(id, 'pinned', true); }
+  unpin(id) { return this._setFlag(id, 'pinned', false); }
+  _setFlag(id, key, val) {
+    const m = this.load();
+    const e = m.memories.find(x => x.id === id);
+    if (!e) return { ok: false, error: 'not found' };
+    e[key] = val;
+    this.save();
+    return { ok: true, id, [key]: val };
+  }
+  setMeta(id, meta) {
+    const m = this.load();
+    const e = m.memories.find(x => x.id === id);
+    if (!e) return { ok: false, error: 'not found' };
+    if (meta.category != null) e.category = CATEGORIES.includes(meta.category) ? meta.category : 'general';
+    if (meta.confidence != null) e.confidence = Math.max(0, Math.min(1, Number(meta.confidence)));
+    if (meta.sensitivity != null) e.sensitivity = meta.sensitivity;
+    this.save();
+    return { ok: true, id, category: e.category, confidence: e.confidence, sensitivity: e.sensitivity };
+  }
+  forgetById(id) {
+    const m = this.load();
+    const before = m.memories.length;
+    m.memories = m.memories.filter(e => e.id !== id);
+    this.save();
+    return before - m.memories.length;
+  }
+  export() { return this.load(); }
 
   // ---- conversation logging ----------------------------------------------
   appendTurn(userText, kimText) {
@@ -176,7 +278,11 @@ class Memory {
     if (newTexts.length) {
       let vecs = [];
       try { vecs = await embed(newTexts); } catch (_) {}
-      newTexts.forEach((t, i) => m.memories.push({ text: t, ts: now, vec: vecs[i] || null }));
+      newTexts.forEach((t, i) => {
+        const entry = makeEntry(t, { source: 'consolidation', confidence: 0.6 });
+        entry.vec = vecs[i] || null;
+        m.memories.push(entry);
+      });
     }
     (result.lessons || []).forEach(t => push(m.lessons, t));
     (result.selfNotes || []).forEach(t => push(m.self.notes, t));

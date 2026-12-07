@@ -20,4 +20,12 @@ module.exports = {
   send_telegram:   { risk: 'dangerous',   cost: 0,      provider: 'cloud', effect: 'send a Telegram message', requiresApproval: true },
   dispatch:        { risk: 'dangerous',   cost: 0,      provider: 'cloud', effect: 'POST JSON to an external agent/workflow', requiresApproval: true },
   run_command:     { risk: 'dangerous',   cost: 0,      provider: 'none',  effect: 'run a shell command', requiresApproval: true },
+  // Phase 2 — editable memory + tasks
+  edit_memory:     { risk: 'draft',   cost: 0, provider: 'local', effect: 'edit a memory' },
+  pin_memory:      { risk: 'draft',   cost: 0, provider: 'local', effect: 'pin a memory' },
+  export_memory:   { risk: 'read',    cost: 0, provider: 'local', effect: 'export memory store' },
+  review_memory:   { risk: 'read',    cost: 0, provider: 'local', effect: 'review memories' },
+  add_task:        { risk: 'draft',   cost: 0, provider: 'local', effect: 'add a task' },
+  list_tasks:      { risk: 'read',    cost: 0, provider: 'local', effect: 'list tasks' },
+  complete_task:   { risk: 'draft',   cost: 0, provider: 'local', effect: 'mark a task done' },
 };

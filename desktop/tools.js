@@ -4,10 +4,12 @@ const fs = require('fs');
 const path = require('path');
 const { exec } = require('child_process');
 const { Memory } = require('./memory');
+const { TaskQueue } = require('./tasks');
 
 function buildTools(env, ctx = {}) {
   const BRAIN_DIR = env.LILA_BRAIN_DIR || path.join(__dirname, 'brain');
   const mem = new Memory(BRAIN_DIR);
+  const tasks = new TaskQueue(BRAIN_DIR);
   const readJSON = (f, d) => {
     try { return JSON.parse(fs.readFileSync(path.join(BRAIN_DIR, f), 'utf8')); }
     catch { return d; }
@@ -93,6 +95,51 @@ function buildTools(env, ctx = {}) {
         return { error: e.message };
       }
     },
+  };
+
+  // ---- editable memory ----
+  T.edit_memory = {
+    desc: 'edit a memory by id (records the previous text as edit history)',
+    args: { id: 'string', text: 'new text' },
+    run: async ({ id, text }) => mem.edit(id, text),
+  };
+  T.pin_memory = {
+    desc: 'pin a memory by id so it always surfaces',
+    args: { id: 'string' },
+    run: async ({ id }) => mem.pin(id),
+  };
+  T.export_memory = {
+    desc: 'export the full memory store as JSON',
+    args: {},
+    run: async () => mem.export(),
+  };
+  T.review_memory = {
+    desc: 'list all memories with id/category/confidence/sensitivity/pinned (for the "what I learned" review)',
+    args: {},
+    run: async () => {
+      const m = mem.load();
+      return {
+        memories: m.memories.map(e => ({ id: e.id, text: e.text, category: e.category, confidence: e.confidence, sensitivity: e.sensitivity, pinned: e.pinned, ts: e.ts })),
+        pending_consent: mem.pendingList(),
+      };
+    },
+  };
+
+  // ---- shared task queue ----
+  T.add_task = {
+    desc: 'add a task to the shared queue (purpose, risk, allowedTools, stopCondition)',
+    args: { purpose: 'string', risk: 'read|draft|side-effect|dangerous', allowedTools: 'optional array', stopCondition: 'optional string' },
+    run: async (a) => tasks.add(a),
+  };
+  T.list_tasks = {
+    desc: 'list all tasks and their status',
+    args: {},
+    run: async () => tasks.list(),
+  };
+  T.complete_task = {
+    desc: 'mark a task done by id',
+    args: { id: 'string' },
+    run: async ({ id }) => tasks.complete(id),
   };
 
   // ----------------------------------------------------------------- goals

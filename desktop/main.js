@@ -107,9 +107,28 @@ async function consolidateMemory() {
   ], { maxTokens: 1200, temperature: 0.1 });
   const result = extractJSON(out);
   if (!result) throw new Error('local model returned no JSON');
+  // GROUNDING: drop any fact whose words don't appear in the user's actual conversation
+  const convText = turns.map(t => t.user).join('\n').toLowerCase();
+  const grounded = (text) => {
+    const words = String(text).toLowerCase().split(/\W+/).filter(w => w.length > 3);
+    if (!words.length) return false;
+    const hit = words.filter(w => convText.includes(w)).length;
+    return hit / words.length >= 0.5;
+  };
+  const filt = (arr) => (arr || []).map(s => String(s).trim()).filter(s => s && grounded(s));
+  if (result.user) {
+    if (result.user.name && !grounded(result.user.name)) result.user.name = null;
+    result.user.notes = filt(result.user.notes);
+    result.user.likes = filt(result.user.likes);
+    result.user.dislikes = filt(result.user.dislikes);
+    result.user.corrections = filt(result.user.corrections);
+  }
+  result.memories = filt(result.memories);
+  result.lessons = filt(result.lessons);
+  result.selfNotes = filt(result.selfNotes);
   await mem.applyConsolidation(result);
   history[0].content = systemPrompt();
-  console.log('[memory] consolidated (local) ->', JSON.stringify(result).slice(0, 400));
+  console.log('[memory] consolidated (grounded) ->', JSON.stringify(result).slice(0, 400));
   return result;
 }
 
@@ -183,7 +202,7 @@ async function agentTurn(text, onSentence) {
   let ctx = '';
   try {
     const rel = await mem.relevant(text, 6);
-    if (rel.length) ctx = '[relevant memories]\n' + rel.map(t => `- ${t}`).join('\n') + '\n\n';
+    if (rel.length) ctx = '[relevant memories]\n' + rel.map(t => `- ${t.text}`).join('\n') + '\n\n';
   } catch (_) {}
   history.push({ role: 'user', content: ctx + text });
   for (let i = 0; i < 6; i++) {
