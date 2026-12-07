@@ -10,6 +10,7 @@ const { ollamaChat, extractJSON } = require('./local');
 const { Guard } = require('./guard');
 const { makeExecutor } = require('./executor');
 const { loadSecrets } = require('./vault');
+const { TaskQueue } = require('./tasks');
 
 app.commandLine.appendSwitch('autoplay-policy', 'no-user-gesture-required');
 
@@ -43,6 +44,7 @@ mem.load();
 const guard = new Guard(BRAIN_DIR);
 guard.loadConfig();
 fs.mkdirSync(guard.loadConfig().workspace, { recursive: true });
+const tasks = new TaskQueue(BRAIN_DIR);
 
 const TOOLS = buildTools(process.env, { consolidate: consolidateMemory, workspace: guard.loadConfig().workspace });
 const TOOL_DESC = Object.entries(TOOLS)
@@ -342,6 +344,29 @@ ipcMain.handle('guard-unkill', () => { guard.unkill(); return { killed: false };
 ipcMain.handle('guard-set-mode', (_e, mode) => { guard.setMode(mode); return { mode: guard.mode }; });
 ipcMain.handle('guard-set-dryrun', (_e, v) => { guard.setDryRun(!!v); return { dryRun: guard.dryRun }; });
 ipcMain.handle('guard-approve', (_e, tool, minutes) => guard.grantApproval(tool, minutes || 30));
+ipcMain.handle('board', () => {
+  const list = tasks.list();
+  return {
+    tasks: {
+      open: list.filter(t => t.status === 'open').length,
+      running: list.filter(t => t.status === 'running').length,
+      done: list.filter(t => t.status === 'done').length,
+      total: list.length,
+    },
+    budget: { spent: guard.loadBudget().spent, remaining: guard.budgetRemaining(), dailyCap: guard.loadConfig().budget.dailyCap },
+    model: {
+      chat: 'venice (cloud)',
+      memory: (process.env.LILA_LOCAL_MODEL || 'qwen2.5:14b') + ' (local)',
+      stt: process.env.LILA_STT_LOCAL === '1' ? 'whisper (local)' : 'deepgram (cloud)',
+    },
+    killed: guard.killed,
+    mode: guard.mode,
+    dryRun: guard.dryRun,
+    activity: guard.recentAudit(25),
+    needsReview: mem.pendingList().length > 0,
+    pending: mem.pendingList().length,
+  };
+});
 
 // ---------------------------------------------------------------- window ---
 let win;

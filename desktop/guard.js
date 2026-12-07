@@ -90,6 +90,14 @@ class Guard {
     fs.appendFileSync(this.logFile, line);
   }
 
+  // last n audit entries (for the replay/activity ticker)
+  recentAudit(n = 30) {
+    try {
+      const lines = fs.readFileSync(this.logFile, 'utf8').trim().split(/\r?\n/).filter(Boolean);
+      return lines.slice(-n).map(l => { try { return JSON.parse(l); } catch { return null; } }).filter(Boolean);
+    } catch { return []; }
+  }
+
   // ---- budget ----
   loadBudget() {
     if (this._budget) return this._budget;

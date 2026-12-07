@@ -10,4 +10,11 @@ contextBridge.exposeInMainWorld('api', {
   onSpeechDone: (cb) => ipcRenderer.on('speech-done', () => cb()),
   // { reducedMotion }
   config: () => ipcRenderer.invoke('config'),
+  // dashboard / control plane
+  board: () => ipcRenderer.invoke('board'),
+  kill: (reason) => ipcRenderer.invoke('guard-kill', reason),
+  unkill: () => ipcRenderer.invoke('guard-unkill'),
+  setMode: (mode) => ipcRenderer.invoke('guard-set-mode', mode),
+  setDryRun: (v) => ipcRenderer.invoke('guard-set-dryrun', v),
+  approve: (tool, minutes) => ipcRenderer.invoke('guard-approve', tool, minutes),
 });

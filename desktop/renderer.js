@@ -212,6 +212,30 @@ function enqueueSpeech(text, pcm, sampleRate) {
 
 // -------------------------------------------------------------------- mic
 let speaking = false;
+let listenMode = 'ptt';     // 'ptt' (default) | 'always' (opt-in)
+let pttPressed = false;
+
+function updateMicState() {
+  const el = document.getElementById('micstate');
+  if (!el) return;
+  if (listenMode === 'always') el.textContent = '🎙 always-listening · click to switch to push-to-talk';
+  else el.textContent = pttPressed ? '🎙 recording… release to send' : 'push-to-talk · hold 🎤 or Space';
+}
+function startPtt() {
+  pttPressed = true;
+  updateMicState();
+  if (state === State.SPEAKING) { interrupt(); return; }
+  recording = [];
+  speaking = true;
+  silenceFrames = 0;
+  setState(State.LISTENING);
+}
+function stopPtt() {
+  if (!pttPressed) return;
+  pttPressed = false;
+  updateMicState();
+  if (speaking) finishUtterance();
+}
 let calibrating = true;
 let calFrames = 0;
 let calSum = 0;
@@ -286,18 +310,23 @@ function onAudio(e) {
 
   const isSpeech = rms > threshold;
 
-  // full duplex: while she's speaking, sustained user speech hard-interrupts her
+  // barge-in: while she speaks, user speech (always mode) or PTT press interrupts her
   if (state === State.SPEAKING) {
-    if (isSpeech && rms > threshold * 1.6) interruptFrames++;
-    else interruptFrames = 0;
-    if (interruptFrames > Math.round((0.35 * getAudioCtx().sampleRate) / 2048)) interrupt();
+    if (listenMode === 'always' || pttPressed) {
+      if (isSpeech && rms > threshold * 1.6) interruptFrames++;
+      else interruptFrames = 0;
+      if (interruptFrames > Math.round((0.35 * getAudioCtx().sampleRate) / 2048)) interrupt();
+    }
     return;
   }
 
-  if (isSpeech) { speaking = true; silenceFrames = 0; setState(State.LISTENING); }
+  // PTT gate: in push-to-talk mode, only capture while the button/key is held
+  if (listenMode === 'ptt' && !pttPressed) { speaking = false; return; }
+
+  if (isSpeech || pttPressed) { speaking = true; silenceFrames = 0; if (state !== State.LISTENING) setState(State.LISTENING); }
   if (speaking) {
     recording.push(ch.slice(0));
-    if (!isSpeech) silenceFrames++;
+    if (listenMode === 'always') { if (!isSpeech) silenceFrames++; }
     if (silenceFrames > SILENCE_LIMIT || recording.length > MAX_FRAMES) finishUtterance();
   }
 }
@@ -474,9 +503,90 @@ async function loadConfig() {
   } catch (_) { /* defaults: full motion, no barge-in */ }
 }
 
-window.api.onSpeech((d) => enqueueSpeech(d.text, d.pcm, d.sampleRate));
+function addChat(role, text) {
+  const log = document.getElementById('chatlog');
+  if (!log) return;
+  const div = document.createElement('div');
+  div.className = 'm ' + role;
+  div.textContent = text;
+  log.appendChild(div);
+  log.scrollTop = log.scrollHeight;
+}
+
+window.api.onSpeech((d) => { enqueueSpeech(d.text, d.pcm, d.sampleRate); addChat('kim', d.text); });
 window.api.onSpeechDone(() => { /* queue drains itself; nothing to do */ });
 
 Promise.all([loadConfig(), initMic()])
   .then(() => { setState(State.IDLE); console.log(`MIC_READY sr=${getAudioCtx().sampleRate} motion=${motionScale}`); })
   .catch((e) => { console.error('mic failed:', e); setStatus('Kim · no mic'); });
+
+// ---------------------------------------------------------------- panel UI
+(function initUI() {
+  const panel = document.getElementById('panel');
+  const toggle = document.getElementById('toggle');
+  const chatInput = document.getElementById('chatinput');
+  const ptt = document.getElementById('ptt');
+
+  toggle.addEventListener('click', () => panel.classList.toggle('open'));
+
+  document.querySelectorAll('.tab').forEach((tab) => {
+    tab.addEventListener('click', () => {
+      document.querySelectorAll('.tab').forEach((t) => t.classList.remove('active'));
+      tab.classList.add('active');
+      const which = tab.dataset.tab;
+      document.getElementById('view-chat').style.display = which === 'chat' ? '' : 'none';
+      document.getElementById('view-board').style.display = which === 'board' ? '' : 'none';
+      if (which === 'board') refreshBoard();
+    });
+  });
+
+  chatInput.addEventListener('keydown', (e) => {
+    if (e.key === 'Enter') {
+      const text = chatInput.value.trim();
+      if (text) { addChat('you', text); window.api.respond(text); chatInput.value = ''; }
+    }
+  });
+
+  ptt.addEventListener('mousedown', (e) => { e.preventDefault(); startPtt(); });
+  ptt.addEventListener('mouseup', () => stopPtt());
+  ptt.addEventListener('mouseleave', () => stopPtt());
+  ptt.addEventListener('touchstart', (e) => { e.preventDefault(); startPtt(); });
+  ptt.addEventListener('touchend', () => stopPtt());
+
+  window.addEventListener('keydown', (e) => {
+    if (e.code === 'Space' && document.activeElement !== chatInput) { e.preventDefault(); startPtt(); }
+  });
+  window.addEventListener('keyup', (e) => { if (e.code === 'Space') stopPtt(); });
+
+  document.getElementById('micstate').addEventListener('click', () => {
+    listenMode = listenMode === 'ptt' ? 'always' : 'ptt';
+    updateMicState();
+  });
+
+  async function refreshBoard() {
+    try {
+      const b = await window.api.board();
+      const el = document.getElementById('view-board');
+      const badge = b.needsReview ? '<span class="badge">needs review</span>' : '';
+      const ticker = (b.activity || []).slice().reverse().map((a) =>
+        `<div>${new Date(a.ts).toLocaleTimeString()} · ${a.event}${a.tool ? ' · ' + a.tool : ''}${a.reason ? ' · ' + a.reason : ''}</div>`
+      ).join('');
+      el.innerHTML = `
+        <h4>Scoreboard ${badge}</h4>
+        <div class="row"><span class="k">Tasks</span><span class="v">${b.tasks.open} open · ${b.tasks.running} running · ${b.tasks.done} done</span></div>
+        <div class="row"><span class="k">Budget</span><span class="v">$${b.budget.spent.toFixed(4)} / $${b.budget.dailyCap} — $${b.budget.remaining.toFixed(2)} left</span></div>
+        <div class="row"><span class="k">Model</span><span class="v">${b.model.chat}<br>${b.model.memory}<br>${b.model.stt}</span></div>
+        <div class="row"><span class="k">Mode</span><span class="v">${b.mode}${b.dryRun ? ' · DRY-RUN' : ''}</span></div>
+        <div class="row"><span class="k">Pending consent</span><span class="v">${b.pending}</span></div>
+        <h4>Activity</h4>
+        <div id="ticker">${ticker || '<div>no activity yet</div>'}</div>
+        <button id="panic">${b.killed ? '⚠ FROZEN — click to unfreeze' : '🛑 PANIC — freeze all automation'}</button>
+      `;
+      document.getElementById('panic').addEventListener('click', async () => {
+        if (b.killed) await window.api.unkill(); else await window.api.kill('panic button');
+        refreshBoard();
+      });
+    } catch (e) { console.error('board refresh error:', e); }
+  }
+  setInterval(refreshBoard, 5000);
+})();
