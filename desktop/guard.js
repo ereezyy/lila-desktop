@@ -53,8 +53,16 @@ class Guard {
   // ---- config ----
   loadConfig() {
     if (this._cfg) return this._cfg;
-    try { this._cfg = JSON.parse(fs.readFileSync(this.configFile, 'utf8')); }
-    catch { this._cfg = defaultConfig(); this._saveConfig(); }
+    try {
+      const parsed = JSON.parse(fs.readFileSync(this.configFile, 'utf8'));
+      const def = defaultConfig();
+      // migration-safe: fill keys added in later phases so old configs don't crash
+      for (const k of Object.keys(def)) if (parsed[k] === undefined) parsed[k] = def[k];
+      parsed.budget = { ...def.budget, ...(parsed.budget && typeof parsed.budget === 'object' ? parsed.budget : {}) };
+      parsed.quiet = { ...def.quiet, ...(parsed.quiet && typeof parsed.quiet === 'object' ? parsed.quiet : {}) };
+      this._cfg = parsed;
+      this._saveConfig();
+    } catch (e) { this._cfg = defaultConfig(); this._saveConfig(); }
     return this._cfg;
   }
   _saveConfig() {

@@ -40,5 +40,16 @@ test('streakDays -> 0 after a failed action is logged', () => {
   assert.strictEqual(g.streakDays(), 0);
 });
 
+test('old config without quiet/budget migrates without crashing', () => {
+  const d = fs.mkdtempSync(path.join(os.tmpdir(), 'p3-'));
+  fs.writeFileSync(path.join(d, 'guard.json'), JSON.stringify({ mode: 'draft-only', dryRun: false }));
+  const g = new Guard(d);
+  const cfg = g.loadConfig();
+  assert.ok(cfg.quiet, 'quiet not migrated');
+  assert.ok(cfg.budget, 'budget not migrated');
+  g.setQuiet(true);
+  assert.strictEqual(g.quiet.enabled, true);
+});
+
 console.log(`\n${passed} passed, ${failed} failed`);
 process.exit(failed ? 1 : 0);

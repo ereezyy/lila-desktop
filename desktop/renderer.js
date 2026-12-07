@@ -9,6 +9,8 @@ import { VRMLoaderPlugin } from '@pixiv/three-vrm';
 const canvas = document.getElementById('c');
 const statusEl = document.getElementById('status');
 const setStatus = (s) => { statusEl.textContent = s; };
+const K = (typeof window !== 'undefined' && window.KimAnim) || null;
+if (!K) console.warn('animate.js not loaded — gestures and text-driven lipsync disabled');
 
 // ---------------------------------------------------------------- renderer
 const renderer = new THREE.WebGLRenderer({ canvas, alpha: true, antialias: true });
@@ -40,10 +42,13 @@ let bargeInEnabled = false;
 
 // ---------------------------------------------------------------- model
 const BONE_NAMES = [
-  'hips', 'spine', 'chest', 'upperChest', 'neck', 'head', 'jaw',
+  'hips', 'spine', 'chest', 'upperChest', 'neck', 'head',
   'leftShoulder', 'leftUpperArm', 'leftLowerArm', 'leftHand',
   'rightShoulder', 'rightUpperArm', 'rightLowerArm', 'rightHand',
-  'leftUpperLeg', 'rightUpperLeg',
+  'leftUpperLeg', 'leftLowerLeg', 'leftFoot', 'leftToes',
+  'rightUpperLeg', 'rightLowerLeg', 'rightFoot', 'rightToes',
+  'leftIndexProximal', 'leftMiddleProximal', 'leftRingProximal', 'leftLittleProximal', 'leftThumbProximal',
+  'rightIndexProximal', 'rightMiddleProximal', 'rightRingProximal', 'rightLittleProximal', 'rightThumbProximal',
 ];
 
 const loader = new GLTFLoader();
@@ -96,8 +101,7 @@ let activeSource = null;
 let speakLevel = 0;
 let speechStartAt = 0;
 let gestures = [];
-let visemeT = 0;
-let viseme = 'aa';
+let visemeEvents = [];
 const VISEMES = ['aa', 'ih', 'ou', 'ee', 'oh'];
 
 function setState(s) {
@@ -108,64 +112,51 @@ function setState(s) {
 }
 
 // --------------------------------------------------------------- gestures
-// Map reply text -> a gesture timeline. No word timestamps from TTS, so we place
-// each gesture proportionally by character position within the audio duration.
-function planGestures(text, duration) {
-  const g = [];
-  if (!text || duration <= 0) return g;
-  const sentences = text.split(/(?<=[.!?])\s+/).filter(Boolean);
-  const total = text.length || 1;
-  let accT = 0;
-  for (const sent of sentences) {
-    const sd = (sent.length / total) * duration;
-    const mid = accT + sd * 0.5;
-    if (sent.includes('?')) g.push({ type: 'headTilt', peakT: mid, dur: Math.max(sd * 0.8, 0.8), intensity: 0.8, lead: 'R' });
-    const items = sent.split(/[,;]|\band\b|\bor\b/).filter((x) => x.trim().length > 1);
-    if (items.length >= 3) {
-      const step = sd / items.length;
-      for (let i = 0; i < Math.min(items.length, 4); i++) {
-        g.push({ type: 'count', peakT: accT + step * (i + 0.5), dur: Math.max(step * 0.6, 0.25), intensity: 0.5, lead: i % 2 ? 'R' : 'L' });
-      }
+// Gesture *planning* lives in animate.js (window.KimAnim) — pure + unit-tested.
+// Here we only map a gesture type onto bones, with a settle fade so an
+// interruption eases the pose out instead of snapping.
+let gestureFade = 1;
+
+function applyGestureToBones(g, k) {
+  if (k <= 0) return;
+  const L = g.lead === 'L';
+  const sz = g.size || 0.7;
+  const dir = L ? 1 : -1;
+  switch (g.type) {
+    case 'headTilt': {
+      if (bones.head) bones.head.rotation.z += dir * k * 0.05;
+      if (bones.neck) bones.neck.rotation.z += dir * k * 0.10;
+      if (bones.upperChest) bones.upperChest.rotation.z += dir * k * 0.022;
+      break;
     }
-    if (sent.includes('!')) g.push({ type: 'beat', peakT: mid, dur: 0.55, intensity: 1.0, lead: 'R' });
-    const caps = sent.match(/\b[A-Z]{3,}\b/);
-    if (caps) {
-      g.push({ type: 'beat', peakT: accT + (sent.indexOf(caps[0]) / Math.max(sent.length, 1)) * sd, dur: 0.5, intensity: 0.8, lead: 'L' });
+    case 'beat': {
+      const upper = L ? bones.leftUpperArm : bones.rightUpperArm;
+      const lower = L ? bones.leftLowerArm : bones.rightLowerArm;
+      const sh = L ? bones.leftShoulder : bones.rightShoulder;
+      if (upper) { upper.rotation.z += dir * k * 0.30 * sz; upper.rotation.x += -k * 0.22 * sz; }
+      if (lower) lower.rotation.x += -k * 0.30 * sz;
+      if (sh) sh.rotation.z += dir * k * 0.08;
+      if (bones.chest) bones.chest.rotation.z += dir * k * 0.04 * sz;
+      if (bones.spine) bones.spine.rotation.z += dir * k * 0.02 * sz;
+      break;
     }
-    accT += sd;
+    case 'count': {
+      const upper = L ? bones.leftUpperArm : bones.rightUpperArm;
+      const lower = L ? bones.leftLowerArm : bones.rightLowerArm;
+      const hand = L ? bones.leftHand : bones.rightHand;
+      if (upper) { upper.rotation.z += dir * k * 0.15 * sz; upper.rotation.x += -k * 0.15 * sz; }
+      if (lower) lower.rotation.x += -k * 0.40 * sz;
+      if (hand) hand.rotation.x += -k * 0.18;
+      break;
+    }
   }
-  return g;
 }
 
-// raised-cosine bump: 0 at the edges, 1 at the gesture peak
-function gestureEnvelope(d) {
-  const x = Math.max(-1.2, Math.min(1.2, d));
-  return Math.pow(Math.cos((x * Math.PI) / 2.4), 2);
-}
-
-function applyGestures(now) {
+function applyGestures(t) {
   for (const g of gestures) {
-    const d = (now - g.peakT) / g.dur;
-    if (d < -1.2 || d > 1.2) continue;
-    const k = gestureEnvelope(d) * g.intensity * motionScale;
-    const L = g.lead === 'L';
-    switch (g.type) {
-      case 'headTilt':
-        if (bones.neck) bones.neck.rotation.z += k * 0.10;
-        if (bones.chest) bones.chest.rotation.z += k * 0.03;
-        break;
-      case 'beat': {
-        const arm = L ? bones.leftUpperArm : bones.rightUpperArm;
-        if (arm) arm.rotation.z += (L ? 1 : -1) * k * 0.22;   // small arm lift
-        if (bones.hips) bones.hips.rotation.z += k * 0.02;    // little hip pop
-        break;
-      }
-      case 'count': {
-        const arm = L ? bones.leftUpperArm : bones.rightUpperArm;
-        if (arm) arm.rotation.z += (L ? 1 : -1) * k * 0.1;
-        break;
-      }
-    }
+    const env = K ? K.gestureValue(g, t) : 0;
+    if (env <= 0) continue;
+    applyGestureToBones(g, env * g.intensity * gestureFade * motionScale);
   }
 }
 
@@ -195,7 +186,10 @@ function playNextSpeech() {
   analyser.connect(ctx.destination);
 
   speechStartAt = ctx.currentTime;
-  gestures = planGestures(text, f32.length / sampleRate);
+  gestureFade = 1;
+  const anim = K ? K.analyze(text, f32.length / sampleRate) : { gestures: [], visemes: [] };
+  gestures = anim.gestures;
+  visemeEvents = anim.visemes;
 
   src.onended = () => {
     activeSource = null;
@@ -270,7 +264,7 @@ function interrupt() {
   playing = false;
   analyser = null;
   speakLevel = 0;
-  gestures = [];
+  gestureFade = 1; // let the current gesture settle out naturally instead of snapping
   // start capturing the interrupting words immediately — don't lose them
   recording = [];
   silenceFrames = 0;
@@ -350,6 +344,7 @@ async function initMic() {
 const clock = new THREE.Clock();
 let blinkTimer = 2.5;
 let blinkClose = 0;
+let blinkAsym = 0;
 
 // ---- organic 1D value-noise (smooth, non-repeating) ----
 function makeNoise(seed) {
@@ -375,6 +370,15 @@ let shiftPhase = -1;
 let shiftDir = 1;
 let gazeTimer = 1 + Math.random() * 2;
 let gazeSx = 0, gazeSy = 1.4;
+let leanW = 0;   // smoothed attentive-lean weight (listening)
+let thinkW = 0;  // smoothed thinking weight
+
+function setFingerCurl(side, curl) {
+  ['Index', 'Middle', 'Ring', 'Little', 'Thumb'].forEach((f) => {
+    const b = bones[side + f + 'Proximal'];
+    if (b) b.rotation.x += curl;
+  });
+}
 
 function animate() {
   requestAnimationFrame(animate);
@@ -384,60 +388,77 @@ function animate() {
 
   const now = audioCtx ? audioCtx.currentTime : 0;
   const isSpeaking = state === State.SPEAKING;
+  const m = motionScale;
+
+  // smooth posture weights so state changes never snap
+  leanW += ((state === State.LISTENING ? 1 : 0) - leanW) * Math.min(1, dt * 6);
+  thinkW += ((state === State.THINKING ? 1 : 0) - thinkW) * Math.min(1, dt * 5);
 
   // ---- organic idle motion (noise, not metronomic sines) + weight shifts ----
-  const swayAmt = state === State.IDLE ? 1 : (isSpeaking ? 0.5 : 0.4);
-  const sway = n2(t * 0.45) * motionScale;            // hip sway
+  const swayAmt = state === State.IDLE ? 1 : (isSpeaking ? 0.5 : 0.35);
+  const sway = n2(t * 0.45) * m;                          // hip sway
   const breathe = Math.sin(t * 1.3) * (0.75 + 0.25 * n1(t * 0.9, 40)); // irregular breath
-  const shiftN = n2(t * 0.3, 100) * motionScale;      // slow weight drift
-  const fidgetN = n2(t * 0.65, 200) * motionScale;    // micro-motion
+  const shiftN = n2(t * 0.3, 100) * m;                    // slow weight drift
+  const fidgetN = n2(t * 0.65, 200) * m;                  // micro-motion
 
-  // occasional weight shift (smooth bump) — the "settle into a new stance" beat
   nextShift -= dt;
   if (nextShift <= 0) { nextShift = 4 + Math.random() * 6; shiftPhase = 0; shiftDir = Math.random() < 0.5 ? -1 : 1; }
   let shiftEnv = 0;
   if (shiftPhase >= 0) {
-    shiftPhase += dt / 1.5;
+    shiftPhase += dt / 1.6;
     if (shiftPhase >= 1) { shiftPhase = -1; }
     else { shiftEnv = Math.sin(shiftPhase * Math.PI); }
   }
 
-  vrm.scene.position.y = breathe * 0.012;
+  // ---- hips / spine / chest (torso carries the motion) ----
+  vrm.scene.position.y = breathe * 0.010;
   if (bones.hips) {
-    bones.hips.rotation.z = 0.03 + sway * 0.12 * swayAmt + shiftEnv * shiftDir * 0.05;
-    bones.hips.rotation.x = shiftN * 0.03 + shiftEnv * shiftDir * 0.04;
-    bones.hips.position.x = -0.02 + (shiftN * 0.04 + shiftEnv * shiftDir * 0.06) * swayAmt;
+    bones.hips.rotation.z = 0.04 + sway * 0.10 * swayAmt + shiftEnv * shiftDir * 0.05;
+    bones.hips.rotation.x = shiftN * 0.025 + shiftEnv * shiftDir * 0.035;
+    bones.hips.rotation.y = shiftEnv * shiftDir * 0.04;
+    // tiny lateral shift so the planted feet don't slide
+    bones.hips.position.x = -0.02 + (shiftN * 0.015 + shiftEnv * shiftDir * 0.025) * swayAmt;
   }
-  if (bones.spine) {
-    bones.spine.rotation.z = -sway * 0.08 * swayAmt;
-    bones.spine.rotation.x = breathe * 0.02;
-  }
-  if (bones.chest) bones.chest.rotation.z = sway * 0.05 * swayAmt;
-  if (bones.neck) bones.neck.rotation.z = 0.03 + fidgetN * 0.09;
-  // arms: hang naturally at the sides (fixes the T-pose), relaxed elbow bend
-  if (bones.leftUpperArm) {
-    bones.leftUpperArm.rotation.z = -1.5 + fidgetN * 0.08;
-    bones.leftUpperArm.rotation.x = -0.06;
-  }
-  if (bones.rightUpperArm) {
-    bones.rightUpperArm.rotation.z = 1.5 - fidgetN * 0.08;
-    bones.rightUpperArm.rotation.x = -0.06;
-  }
-  if (bones.leftLowerArm) bones.leftLowerArm.rotation.x = -0.35 + n2(t * 0.5, 300) * 0.05;
-  if (bones.rightLowerArm) bones.rightLowerArm.rotation.x = -0.35 - n2(t * 0.5, 300) * 0.05;
-  if (bones.leftHand) bones.leftHand.rotation.z = 0.15;
-  if (bones.rightHand) bones.rightHand.rotation.z = -0.15;
+  if (bones.spine) { bones.spine.rotation.z = -sway * 0.07 * swayAmt; bones.spine.rotation.x = breathe * 0.018 + leanW * 0.05; }
+  if (bones.chest) { bones.chest.rotation.z = sway * 0.045 * swayAmt - shiftEnv * shiftDir * 0.02; bones.chest.rotation.x = breathe * 0.012; }
+  if (bones.upperChest) bones.upperChest.rotation.z = sway * 0.02 * swayAmt;
 
-  // attentive forward lean + micro-nods while the user talks
-  if (state === State.LISTENING) {
-    if (bones.spine) bones.spine.rotation.x += 0.05 * motionScale;
-    if (bones.neck) bones.neck.rotation.z += Math.sin(t * 1.3) * 0.03 * motionScale;
+  // ---- neck / head ----
+  if (bones.neck) { bones.neck.rotation.z = 0.03 + fidgetN * 0.07 + shiftEnv * shiftDir * 0.02; bones.neck.rotation.x = -leanW * 0.06 + breathe * 0.01; }
+  if (bones.head) { bones.head.rotation.z = fidgetN * 0.03; bones.head.rotation.x = n2(t * 0.5, 500) * 0.02; }
+
+  // ---- arms / hands / fingers (relaxed, slightly asymmetric) ----
+  if (bones.leftUpperArm) { bones.leftUpperArm.rotation.z = -1.48 + fidgetN * 0.06; bones.leftUpperArm.rotation.x = -0.06 + shiftEnv * shiftDir * 0.02; }
+  if (bones.rightUpperArm) { bones.rightUpperArm.rotation.z = 1.42 - fidgetN * 0.06; bones.rightUpperArm.rotation.x = -0.05 - shiftEnv * shiftDir * 0.02; }
+  if (bones.leftLowerArm) bones.leftLowerArm.rotation.x = -0.32 + n2(t * 0.5, 300) * 0.04;
+  if (bones.rightLowerArm) bones.rightLowerArm.rotation.x = -0.40 - n2(t * 0.5, 300) * 0.04;
+  if (bones.leftHand) bones.leftHand.rotation.z = 0.12;
+  if (bones.rightHand) bones.rightHand.rotation.z = -0.12;
+  setFingerCurl('left', 0.18 * m);
+  setFingerCurl('right', 0.18 * m);
+
+  // ---- legs / feet (planted stance; the free knee flexes on a weight shift) ----
+  const lKnee = shiftEnv * Math.max(0, -shiftDir) * 0.12;
+  const rKnee = shiftEnv * Math.max(0, shiftDir) * 0.12;
+  if (bones.leftUpperLeg) { bones.leftUpperLeg.rotation.x = -0.02 + lKnee * 0.25; bones.leftUpperLeg.rotation.z = 0.03; }
+  if (bones.rightUpperLeg) { bones.rightUpperLeg.rotation.x = -0.02 + rKnee * 0.25; bones.rightUpperLeg.rotation.z = -0.03; }
+  if (bones.leftLowerLeg) bones.leftLowerLeg.rotation.x = -lKnee;
+  if (bones.rightLowerLeg) bones.rightLowerLeg.rotation.x = -rKnee;
+  if (bones.leftFoot) bones.leftFoot.rotation.x = lKnee * 0.8 + 0.02;   // keep the sole flat
+  if (bones.rightFoot) bones.rightFoot.rotation.x = rKnee * 0.8 + 0.02;
+
+  // ---- gestures on the audio clock (relative to this sentence's start) ----
+  if (isSpeaking) {
+    gestureFade = 1;
+    applyGestures(now - speechStartAt);
+  } else if (gestureFade > 0.001) {
+    // interrupted mid-gesture: ease the pose out over ~0.35s instead of snapping
+    gestureFade = Math.max(0, gestureFade - dt / 0.35);
+    applyGestures(now - speechStartAt);
+    if (gestureFade <= 0.001) { gestureFade = 0; gestures = []; }
   }
 
-  // speech gestures on the audio clock (relative to when this sentence started)
-  if (isSpeaking) applyGestures(now - speechStartAt);
-
-  // gaze: saccade-style (occasional quick jumps, then hold) — not a metronomic drift
+  // ---- gaze: saccade-style jumps; attentive when listening/speaking ----
   gazeTimer -= dt;
   if (gazeTimer <= 0) {
     gazeTimer = 1.5 + Math.random() * 3;
@@ -446,42 +467,49 @@ function animate() {
   }
   let gx, gy;
   if (state === State.LISTENING || isSpeaking) { gx = 0; gy = cam.eyeY; }
-  else if (state === State.THINKING) { gx = 0.4; gy = cam.eyeY + 0.25; }
+  else if (state === State.THINKING) { gx = 0.45; gy = cam.eyeY + 0.28; }
   else { gx = gazeSx; gy = gazeSy; }
-  lookTarget.position.x += (gx - lookTarget.position.x) * 0.10;
-  lookTarget.position.y += (gy - lookTarget.position.y) * 0.10;
-  lookTarget.position.z += (cam.dist - lookTarget.position.z) * 0.10;
+  const gl = Math.min(1, dt * 8);
+  lookTarget.position.x += (gx - lookTarget.position.x) * gl;
+  lookTarget.position.y += (gy - lookTarget.position.y) * gl;
+  lookTarget.position.z += (cam.dist - lookTarget.position.z) * 0.1;
 
-  // irregular blinking
+  // ---- irregular blinking (occasionally asymmetric) ----
   blinkTimer -= dt;
-  if (blinkTimer <= 0) { blinkTimer = 2.5 + Math.random() * 4; blinkClose = 0.1 + Math.random() * 0.06; }
-  if (blinkClose > 0) { blinkClose -= dt; vrm.expressionManager.setValue('blink', 1); }
-  else vrm.expressionManager.setValue('blink', 0);
+  if (blinkTimer <= 0) { blinkTimer = 2.5 + Math.random() * 4; blinkClose = 0.1 + Math.random() * 0.06; blinkAsym = Math.random() < 0.15 ? (Math.random() < 0.5 ? 1 : 2) : 0; }
+  if (blinkClose > 0) {
+    blinkClose -= dt;
+    if (blinkAsym === 1) { vrm.expressionManager.setValue('blinkLeft', 1); vrm.expressionManager.setValue('blinkRight', 0); vrm.expressionManager.setValue('blink', 0); }
+    else if (blinkAsym === 2) { vrm.expressionManager.setValue('blinkRight', 1); vrm.expressionManager.setValue('blinkLeft', 0); vrm.expressionManager.setValue('blink', 0); }
+    else { vrm.expressionManager.setValue('blink', 1); vrm.expressionManager.setValue('blinkLeft', 0); vrm.expressionManager.setValue('blinkRight', 0); }
+  } else {
+    vrm.expressionManager.setValue('blink', 0);
+    vrm.expressionManager.setValue('blinkLeft', 0);
+    vrm.expressionManager.setValue('blinkRight', 0);
+  }
 
-  // ---- lipsync: envelope -> mouth, with viseme variation ----
+  // ---- lip sync: audio envelope x text-driven viseme timeline ----
   if (analyser) {
     const arr = new Float32Array(analyser.fftSize);
     analyser.getFloatTimeDomainData(arr);
     let s = 0;
     for (let i = 0; i < arr.length; i++) s += arr[i] * arr[i];
     speakLevel = Math.min(1, Math.sqrt(s / arr.length) * 7);
-    visemeT += dt * (4 + speakLevel * 8);
-    if (visemeT > 1) { visemeT = 0; viseme = VISEMES[(Math.random() * VISEMES.length) | 0]; }
   } else {
-    speakLevel += (0 - speakLevel) * 0.2;
+    speakLevel += (0 - speakLevel) * Math.min(1, dt * 10);
   }
-
-  const curAa = vrm.expressionManager.getValue('aa') || 0;
-  vrm.expressionManager.setValue('aa', curAa + (speakLevel - curAa) * 0.35);
+  const mouth = (isSpeaking && K) ? K.mouthAt(visemeEvents, now - speechStartAt) : { viseme: 'neutral', open: 0 };
+  const amp = speakLevel * (mouth.open || 0);
+  const lerpK = Math.min(1, dt * 18);
   for (const v of VISEMES) {
-    if (v === 'aa') continue;
-    const target = v === viseme ? speakLevel * 0.6 : 0;
-    const cv = vrm.expressionManager.getValue(v) || 0;
-    vrm.expressionManager.setValue(v, cv + (target - cv) * 0.3);
+    const target = mouth.viseme === v ? amp : 0;
+    const cur = vrm.expressionManager.getValue(v) || 0;
+    vrm.expressionManager.setValue(v, cur + (target - cur) * lerpK);
   }
 
-  // soft resting smile that brightens while she speaks
-  vrm.expressionManager.setValue('happy', 0.25 + speakLevel * 0.2);
+  // resting face: soft smile brightening while she speaks
+  vrm.expressionManager.setValue('happy', 0.22 + speakLevel * 0.18);
+  vrm.expressionManager.setValue('relaxed', 0.12);
 
   vrm.update(dt);
   renderer.render(scene, camera);
