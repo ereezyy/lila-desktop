@@ -7,7 +7,7 @@ const fs = require('fs');
 const path = require('path');
 
 const GIT = 'C:/Program Files/Git/bin/git.exe';
-const DEFAULT_SUITES = ['guard', 'phase2', 'phase3', 'phase4'];
+const DEFAULT_SUITES = ['guard', 'phase2', 'phase3', 'phase4', 'phase5'];
 
 function git(repo, args, opts = {}) {
   return execFileSync(GIT, args, { cwd: repo, encoding: 'utf8', timeout: 30000, ...opts }).trim();
