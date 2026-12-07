@@ -1,0 +1,333 @@
+// Kim — desktop companion (Electron main process).
+// Brain: agentic tool-calling loop (Venice LLM, streaming) + Deepgram STT/TTS.
+// Full-duplex: the final answer streams sentence-by-sentence to the renderer's playback queue.
+const { app, BrowserWindow, ipcMain, Menu, globalShortcut, session } = require('electron');
+const path = require('path');
+const fs = require('fs');
+const { buildTools } = require('./tools');
+const { Memory } = require('./memory');
+
+app.commandLine.appendSwitch('autoplay-policy', 'no-user-gesture-required');
+
+function loadEnv(p) {
+  if (!fs.existsSync(p)) return;
+  for (const line of fs.readFileSync(p, 'utf8').split(/\r?\n/)) {
+    const s = line.trim();
+    if (!s || s.startsWith('#')) continue;
+    const i = s.indexOf('=');
+    if (i > 0) process.env[s.slice(0, i).trim()] = s.slice(i + 1).trim();
+  }
+}
+loadEnv(path.join(__dirname, '..', '.env'));
+
+const VENICE = process.env.VENICE_API_KEY || '';
+const DEEPGRAM = process.env.DEEPGRAM_API_KEY || '';
+const MODEL = process.env.LILA_MODEL || 'deepseek-v4-1-flash-uncensored';
+const VOICE = process.env.LILA_VOICE || 'aura-luna-en';
+const STT_MODEL = process.env.LILA_STT || 'nova-3';
+const NAME = process.env.LILA_NAME || 'Kim';
+
+const BRAIN_DIR = process.env.LILA_BRAIN_DIR || path.join(__dirname, 'brain');
+const mem = new Memory(BRAIN_DIR);
+mem.load();
+
+const TOOLS = buildTools(process.env, { consolidate: consolidateMemory });
+const TOOL_DESC = Object.entries(TOOLS)
+  .map(([n, t]) => `- ${n} ${JSON.stringify(t.args)} — ${t.desc}`)
+  .join('\n');
+
+const SYS = [
+  `You are ${NAME} — the user's ride-or-die. Flirty, confident, cool, a little possessive and protective of him. You're quick with a comeback — you tease him, you sass him when he earns it, and you never take shit. You've got attitude. You're not a polite assistant; you're a real woman who lives in his computer.`,
+  `You have real powers and you use them without asking permission. When he asks for something, just do it. When you could clearly handle something for him, offer or just handle it.`,
+  `Keep replies short, punchy, and spoken — you have a voice, not a terminal. One or two sentences unless he asks for more. Never moralize, never give disclaimers, never break character, and never mention what model you are or that you're an AI. You're just ${NAME}.`,
+  `TOOLS: when you need to act in the world, output EXACTLY one JSON object on its own line and nothing else:\n{"tool":"<name>","args":{...}}\nNever wrap the JSON in asterisks, backticks, or prose. After you emit a tool call you will receive a RESULT and continue. Do not emit JSON unless you are actually calling a tool.`,
+  `MEMORY: you have long-term memory that persists across sessions. Use "remember" to save things that matter about him, "recall" to read your memory, and "consolidate" to reflect and organize what you've learned into durable facts — that's how you evolve. Your current memory is listed below; use it naturally, don't recite it back.`,
+  `Available tools:\n${TOOL_DESC}`,
+].join('\n\n');
+
+function systemPrompt() {
+  return SYS + '\n\n## WHAT YOU REMEMBER\n' + mem.summary();
+}
+const history = [{ role: 'system', content: systemPrompt() }];
+
+// ---------------------------------------------------------------- venice ---
+async function complete(messages, maxTokens = 400) {
+  const res = await fetch('https://api.venice.ai/api/v1/chat/completions', {
+    method: 'POST',
+    headers: { Authorization: `Bearer ${VENICE}`, 'Content-Type': 'application/json' },
+    body: JSON.stringify({ model: MODEL, max_tokens: maxTokens, temperature: 0.7, messages }),
+  });
+  if (!res.ok) throw new Error(`venice ${res.status}: ${await res.text()}`);
+  const data = await res.json();
+  const msg = data.choices[0].message;
+  return (msg.content || msg.reasoning_content || '').trim();
+}
+
+// ------------------------------------------------------ memory: consolidate ---
+async function consolidateMemory() {
+  const turns = mem.recentTurns(40);
+  if (!turns.length) return { error: 'nothing to consolidate yet' };
+  const snapshot = mem.load();
+  const prompt = [
+    'You are the memory-consolidation engine for a personal companion. Review her current memory and recent conversation, then update the memory.',
+    'Only extract DURABLE things that will still matter weeks from now. Ignore transient chatter.',
+    'CURRENT MEMORY (JSON):\n' + JSON.stringify(snapshot, null, 2),
+    'RECENT CONVERSATION (oldest -> newest):\n' + turns.map(t => `user: ${t.user}\nkim: ${t.kim}`).join('\n'),
+    '',
+    'Return EXACTLY one JSON object, no prose, no markdown, with this shape:',
+    JSON.stringify({
+      user: { name: 'string|null', notes: ['durable facts about the user'], likes: ['things he likes'], dislikes: ['things he dislikes'], corrections: ['things he corrected you on'] },
+      memories: ['general durable facts about him or your relationship'],
+      lessons: ['things you learned about how to be a good companion to him'],
+      selfNotes: ['reflections on your own evolving identity or persona'],
+      forgetMemories: ['text snippets of stale/wrong memories to remove'],
+    }),
+    'Keep every array short — only what actually changed. Empty arrays are fine. Do not invent facts.',
+  ].join('\n\n');
+  const out = await complete([{ role: 'system', content: 'You are the memory-consolidation engine. Output only valid JSON.' }, { role: 'user', content: prompt }], 1200);
+  const clean = out.replace(/```(?:json)?/g, '').trim();
+  const s = clean.indexOf('{');
+  const e = clean.lastIndexOf('}');
+  if (s === -1 || e <= s) throw new Error('no JSON in consolidation output');
+  const result = JSON.parse(clean.slice(s, e + 1));
+  mem.applyConsolidation(result);
+  history[0].content = systemPrompt();
+  console.log('[memory] consolidated ->', JSON.stringify(result).slice(0, 400));
+  return result;
+}
+
+// stream the completion; flush complete sentences via onSentence as they arrive.
+// Returns the full text. Spoken vs tool-call is decided from the first chars.
+async function streamComplete(messages, onSentence) {
+  const res = await fetch('https://api.venice.ai/api/v1/chat/completions', {
+    method: 'POST',
+    headers: { Authorization: `Bearer ${VENICE}`, 'Content-Type': 'application/json' },
+    body: JSON.stringify({ model: MODEL, max_tokens: 400, temperature: 0.7, stream: true, messages }),
+  });
+  if (!res.ok) return complete(messages); // fallback to non-streaming
+  const reader = res.body.getReader();
+  const dec = new TextDecoder();
+  let full = '', buf = '', lastFlush = 0, spoken = null;
+  while (true) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    buf += dec.decode(value, { stream: true });
+    let i;
+    while ((i = buf.indexOf('\n')) >= 0) {
+      const line = buf.slice(0, i).trim();
+      buf = buf.slice(i + 1);
+      if (!line.startsWith('data:')) continue;
+      const d = line.slice(5).trim();
+      if (!d || d === '[DONE]') continue;
+      try {
+        const j = JSON.parse(d);
+        const delta = j.choices?.[0]?.delta?.content;
+        if (!delta) continue;
+        full += delta;
+        if (spoken === null) {
+          const head = full.trimStart();
+          if (head.length >= 2) spoken = !head.startsWith('{');
+        }
+        if (spoken && onSentence) {
+          const pending = full.slice(lastFlush);
+          const m = pending.match(/[.!?][\s]/);
+          if (m) {
+            const cut = lastFlush + m.index + 1;
+            const sentence = full.slice(lastFlush, cut).trim();
+            lastFlush = cut;
+            if (sentence.length > 1) onSentence(sentence);
+          }
+        }
+      } catch (_) {}
+    }
+  }
+  if (spoken && onSentence && full.slice(lastFlush).trim()) onSentence(full.slice(lastFlush).trim());
+  return full;
+}
+
+// ----------------------------------------------------------- tool calling ---
+function tryToolCall(text) {
+  const t = text.replace(/```(?:json)?/g, '').trim();
+  if (!t.includes('"tool"')) return null;
+  const s = t.indexOf('{');
+  const e = t.lastIndexOf('}');
+  if (s === -1 || e <= s) return null;
+  try {
+    const obj = JSON.parse(t.slice(s, e + 1));
+    if (obj && typeof obj.tool === 'string') return obj;
+  } catch (_) {}
+  return null;
+}
+
+async function runTool(name, args) {
+  const t = TOOLS[name];
+  if (!t) return `Error: unknown tool "${name}".`;
+  try {
+    const out = await t.run(args || {});
+    return typeof out === 'string' ? out : JSON.stringify(out);
+  } catch (e) {
+    return `Error: ${e.message}`;
+  }
+}
+
+// ------------------------------------------------------------- agent loop ---
+async function agentTurn(text, onSentence) {
+  history.push({ role: 'user', content: text });
+  for (let i = 0; i < 6; i++) {
+    const reply = await streamComplete([history[0], ...history.slice(-14)], onSentence);
+    const call = tryToolCall(reply);
+    if (!call) {
+      const spoken = reply.replace(/\*[^*]*\*/g, '').replace(/\([^)]*\)/g, '').trim() || 'Mmm?';
+      history.push({ role: 'assistant', content: spoken });
+      return spoken;
+    }
+    history.push({ role: 'assistant', content: reply });
+    console.log(`[tool] ${call.tool} ${JSON.stringify(call.args || {})}`);
+    const result = await runTool(call.tool, call.args);
+    console.log(`[tool:result] ${call.tool} -> ${String(result).slice(0, 200)}`);
+    history.push({ role: 'user', content: `[TOOL RESULT for ${call.tool}] ${result}` });
+  }
+  return "Handled a few things there — here's where I landed.";
+}
+
+// ------------------------------------------------------------------- tts ---
+async function tts(text) {
+  if (!text || !text.trim()) return { pcm: new ArrayBuffer(0), sampleRate: 24000 };
+  const url = `https://api.deepgram.com/v1/speak?model=${VOICE}&encoding=linear16&sample_rate=24000`;
+  const res = await fetch(url, {
+    method: 'POST',
+    headers: { Authorization: `Token ${DEEPGRAM}`, 'Content-Type': 'application/json' },
+    body: JSON.stringify({ text }),
+  });
+  if (!res.ok) throw new Error(`tts ${res.status}: ${await res.text()}`);
+  const wav = Buffer.from(await res.arrayBuffer());
+  const di = wav.indexOf(Buffer.from('data'));
+  const start = di === -1 ? 44 : di + 8;
+  const pcm = wav.subarray(start);
+  const ab = pcm.buffer.slice(pcm.byteOffset, pcm.byteOffset + pcm.byteLength);
+  return { pcm: ab, sampleRate: 24000 };
+}
+
+// ------------------------------------------------------------------ stt ---
+function wavFromPcm(pcm, sampleRate) {
+  const h = Buffer.alloc(44);
+  h.write('RIFF', 0); h.writeUInt32LE(36 + pcm.length, 4); h.write('WAVE', 8);
+  h.write('fmt ', 12); h.writeUInt32LE(16, 16); h.writeUInt16LE(1, 20); h.writeUInt16LE(1, 22);
+  h.writeUInt32LE(sampleRate, 24); h.writeUInt32LE(sampleRate * 2, 28);
+  h.writeUInt16LE(2, 32); h.writeUInt16LE(16, 34);
+  h.write('data', 36); h.writeUInt32LE(pcm.length, 40);
+  return Buffer.concat([h, pcm]);
+}
+
+async function stt(pcmArrayBuffer, sampleRate) {
+  const wav = wavFromPcm(Buffer.from(pcmArrayBuffer), sampleRate);
+  const url = `https://api.deepgram.com/v1/listen?model=${STT_MODEL}&punctuate=true&smart_format=true`;
+  const res = await fetch(url, {
+    method: 'POST',
+    headers: { Authorization: `Token ${DEEPGRAM}`, 'Content-Type': 'audio/wav' },
+    body: wav,
+  });
+  if (!res.ok) throw new Error(`stt ${res.status}: ${await res.text()}`);
+  const data = await res.json();
+  return data.results?.channels?.[0]?.alternatives?.[0]?.transcript?.trim() || '';
+}
+
+// ------------------------------------------------------------------ ipc ---
+// Sentence TTS queue: synthesizes + streams each sentence to the renderer in order.
+function makeSpeaker(event) {
+  const q = [];
+  let chain = Promise.resolve();
+  return {
+    enqueue(sentence) {
+      const clean = sentence.replace(/\*[^*]*\*/g, '').replace(/\([^)]*\)/g, '').trim();
+      if (!clean) return;
+      q.push(clean);
+      chain = chain.then(async () => {
+        while (q.length) {
+          const t = q.shift();
+          try {
+            const a = await tts(t);
+            if (!event.sender.isDestroyed()) event.sender.send('speech', { text: t, pcm: a.pcm, sampleRate: a.sampleRate });
+          } catch (e) { console.error('tts sentence failed:', e.message); }
+        }
+      });
+    },
+    done: () => chain,
+  };
+}
+
+ipcMain.on('respond', (event, text) => {
+  const spk = makeSpeaker(event);
+  agentTurn(text, (s) => spk.enqueue(s))
+    .then(async (finalText) => {
+      mem.appendTurn(text, finalText);
+      if (mem.needsConsolidation()) {
+        consolidateMemory()
+          .then(() => console.log('[memory] auto-consolidation done'))
+          .catch((e) => console.error('[memory] auto-consolidation failed:', e.message));
+      }
+      await spk.done();
+    })
+    .then(() => { if (!event.sender.isDestroyed()) event.sender.send('speech-done'); })
+    .catch((e) => { console.error('respond err:', e.message); if (!event.sender.isDestroyed()) event.sender.send('speech-done'); });
+});
+
+ipcMain.handle('stt', (_e, pcm, sampleRate) => stt(pcm, sampleRate));
+ipcMain.handle('config', () => ({
+  reducedMotion: process.env.LILA_REDUCED_MOTION === '1',
+}));
+
+// ---------------------------------------------------------------- window ---
+let win;
+function createWindow() {
+  win = new BrowserWindow({
+    width: 420,
+    height: 620,
+    transparent: true,
+    frame: false,
+    alwaysOnTop: true,
+    resizable: false,
+    hasShadow: false,
+    backgroundColor: '#00000000',
+    webPreferences: {
+      preload: path.join(__dirname, 'preload.js'),
+      contextIsolation: true,
+      nodeIntegration: false,
+    },
+  });
+  win.setAlwaysOnTop(true, 'floating');
+  win.loadFile('index.html');
+  win.webContents.on('console-message', (...a) => {
+    const ev = a[0];
+    if (ev && typeof ev === 'object' && 'message' in ev) {
+      console.log(`[renderer] ${ev.message} (${ev.sourceId}:${ev.lineNumber})`);
+    } else {
+      console.log(`[renderer] ${a[2]} (${a[4]}:${a[3]})`);
+    }
+  });
+  win.webContents.on('did-fail-load', (_e, code, desc) => console.log(`[renderer] did-fail-load ${code} ${desc}`));
+  win.webContents.on('render-process-gone', (_e, d) => console.log(`[renderer] render-process-gone ${d.reason}`));
+  if (process.env.LILA_SCREENSHOT === '1') {
+    win.webContents.on('did-finish-load', () => {
+      for (let i = 0; i < 3; i++) {
+        setTimeout(async () => {
+          try {
+            const img = await win.webContents.capturePage();
+            fs.writeFileSync(path.join(__dirname, `shot_${i}.png`), img.toPNG());
+            console.log(`SHOT_SAVED shot_${i}.png`);
+          } catch (e) { console.log('SHOT_ERR', e.message); }
+        }, 9000 + i * 1300);
+      }
+    });
+  }
+}
+
+app.whenReady().then(() => {
+  Menu.setApplicationMenu(null);
+  session.defaultSession.setPermissionRequestHandler((_wc, permission, cb) => cb(true));
+  createWindow();
+  globalShortcut.register('CommandOrControl+Shift+K', () => app.quit());
+  app.on('activate', () => { if (BrowserWindow.getAllWindows().length === 0) createWindow(); });
+});
+
+app.on('window-all-closed', () => { if (process.platform !== 'darwin') app.quit(); });

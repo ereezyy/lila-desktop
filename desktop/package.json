@@ -1,0 +1,12 @@
+{
+  "name": "kim-desktop",
+  "version": "0.1.0",
+  "description": "Kim — a 3D girl who lives on your desktop and talks back.",
+  "main": "main.js",
+  "scripts": {
+    "start": "electron ."
+  },
+  "devDependencies": {
+    "electron": "^30.0.0"
+  }
+}

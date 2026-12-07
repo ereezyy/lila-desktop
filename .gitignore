@@ -1,0 +1,19 @@
+.env
+__pycache__/
+*.pyc
+*.wav
+*.mp3
+
+# deps
+node_modules/
+
+# personal data (memory/logs) — backed up separately, not in code history
+brain/
+
+# logs + generated artifacts
+*.log
+shot_*.png
+
+# large binary assets
+models/
+*.vrm

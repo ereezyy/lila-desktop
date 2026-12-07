@@ -1,0 +1,30 @@
+# Lila — desktop companion (voice brain)
+
+Voice loop only, for now: **mic → Deepgram STT → Venice LLM → Deepgram TTS → speakers.**
+Every API leg is verified live against the keys in `.env`. The mic/speaker path is
+written but untested on this box — run it and report what breaks.
+
+## Run
+```bash
+pip install -r requirements.txt
+python lila.py
+```
+Say **"goodbye"** to quit. Ctrl+C also works.
+
+## Config (`.env`, gitignored)
+- `LILA_MODEL` — default `venice-uncensored-role-play` (purpose-built, non-reasoning,
+  stays in character; `*actions*` are stripped from speech now, animate them later).
+  `deepseek-v4-1-flash-uncensored` is the abliterated DeepSeek, but it's a reasoning
+  model: hidden chain-of-thought doubles output tokens and can leak "I'm DeepSeek"
+  into replies. Note: every model names itself if directly asked "what are you?" —
+  that's Venice's baked-in identity, not fixable from a system prompt.
+- `LILA_VOICE` — any Deepgram Aura voice (`aura-luna-en`, `aura-asteria-en`, …).
+
+## Next milestone
+The 3D body. Two paths:
+1. **Amica** (open-source, MIT) — full loop already: 3D VRM avatar + voice + emotions.
+   Point it at `https://api.venice.ai/api/v1` for LLM and Deepgram for STT/TTS.
+2. **Custom** — transparent always-on-top window, three.js + `@pixiv/three-vrm`.
+
+Either way you need a `.vrm` model. Make one free in VRoid Studio, or grab one from
+Booth.pm. Drop it in `./models/` when you have it.

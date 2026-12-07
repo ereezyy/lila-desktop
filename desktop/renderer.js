@@ -1,0 +1,482 @@
+// Kim — desktop companion (renderer).
+// three.js + @pixiv/three-vrm render the model; Web Audio handles mic + TTS + lipsync.
+// Speech-reactive: text-driven gestures timed to the audio clock, a state machine
+// (idle/listening/thinking/speaking), envelope lipsync with viseme variation, barge-in.
+import * as THREE from 'three';
+import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
+import { VRMLoaderPlugin } from '@pixiv/three-vrm';
+
+const canvas = document.getElementById('c');
+const statusEl = document.getElementById('status');
+const setStatus = (s) => { statusEl.textContent = s; };
+
+// ---------------------------------------------------------------- renderer
+const renderer = new THREE.WebGLRenderer({ canvas, alpha: true, antialias: true });
+renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+renderer.setSize(window.innerWidth, window.innerHeight);
+renderer.setClearColor(0x000000, 0);
+
+const scene = new THREE.Scene();
+const camera = new THREE.PerspectiveCamera(30, window.innerWidth / window.innerHeight, 0.1, 100);
+camera.position.set(0, 1.4, 3.2);
+
+scene.add(new THREE.AmbientLight(0xffffff, 1.1));
+const key = new THREE.DirectionalLight(0xffffff, 1.4);
+key.position.set(1, 3, 2);
+scene.add(key);
+const rim = new THREE.DirectionalLight(0xffd5e5, 0.7); // soft pink rim so she pops
+rim.position.set(-2, 1, -1);
+scene.add(rim);
+
+const lookTarget = new THREE.Object3D();
+lookTarget.position.set(0, 1.4, 5);
+scene.add(lookTarget);
+
+let vrm = null;
+const bones = {};                    // humanoid bone refs, filled on load
+const cam = { eyeY: 1.4, dist: 3.2 }; // framing info, set on load
+let motionScale = 1;                 // 1 = full; ~0.3 = reduced motion
+let bargeInEnabled = false;
+
+// ---------------------------------------------------------------- model
+const BONE_NAMES = [
+  'hips', 'spine', 'chest', 'upperChest', 'neck', 'head', 'jaw',
+  'leftShoulder', 'leftUpperArm', 'leftLowerArm', 'leftHand',
+  'rightShoulder', 'rightUpperArm', 'rightLowerArm', 'rightHand',
+  'leftUpperLeg', 'rightUpperLeg',
+];
+
+const loader = new GLTFLoader();
+loader.register((parser) => new VRMLoaderPlugin(parser));
+loader.load(
+  'models/kim.vrm',
+  (gltf) => {
+    vrm = gltf.userData.vrm;
+    scene.add(vrm.scene);
+    vrm.lookAt.target = lookTarget;
+    BONE_NAMES.forEach((n) => { bones[n] = vrm.humanoid.getNormalizedBoneNode(n); });
+
+    // auto-frame so she fits the window regardless of model scale
+    const box = new THREE.Box3().setFromObject(vrm.scene);
+    const size = box.getSize(new THREE.Vector3());
+    const center = box.getCenter(new THREE.Vector3());
+    const maxDim = Math.max(size.x, size.y, size.z);
+    const fov = (camera.fov * Math.PI) / 180;
+    const dist = (maxDim / (2 * Math.tan(fov / 2))) * 1.15;
+    camera.position.set(0, center.y, center.z + dist);
+    camera.near = dist / 100;
+    camera.far = dist * 100;
+    camera.updateProjectionMatrix();
+    cam.eyeY = center.y;
+    cam.dist = dist;
+    lookTarget.position.set(0, center.y, dist);
+
+    const found = Object.values(bones).filter(Boolean).length;
+    setStatus('Kim · ready');
+    console.log(`MODEL_LOADED maxDim=${maxDim.toFixed(2)} bones=${found}/${BONE_NAMES.length}`);
+  },
+  undefined,
+  (err) => { console.error('model load failed:', err); setStatus('model load failed'); }
+);
+
+// --------------------------------------------------------------- audio ctx
+let audioCtx = null;
+function getAudioCtx() {
+  if (!audioCtx) audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+  return audioCtx;
+}
+
+// ------------------------------------------------------------ states/speech
+const State = { IDLE: 'idle', LISTENING: 'listening', THINKING: 'thinking', SPEAKING: 'speaking' };
+let state = State.IDLE;
+let busy = false;
+
+let analyser = null;
+let activeSource = null;
+let speakLevel = 0;
+let speechStartAt = 0;
+let gestures = [];
+let visemeT = 0;
+let viseme = 'aa';
+const VISEMES = ['aa', 'ih', 'ou', 'ee', 'oh'];
+
+function setState(s) {
+  state = s;
+  if (s === State.THINKING) setStatus('Kim · thinking…');
+  else if (s === State.SPEAKING) setStatus('Kim · speaking');
+  else setStatus('Kim · listening');
+}
+
+// --------------------------------------------------------------- gestures
+// Map reply text -> a gesture timeline. No word timestamps from TTS, so we place
+// each gesture proportionally by character position within the audio duration.
+function planGestures(text, duration) {
+  const g = [];
+  if (!text || duration <= 0) return g;
+  const sentences = text.split(/(?<=[.!?])\s+/).filter(Boolean);
+  const total = text.length || 1;
+  let accT = 0;
+  for (const sent of sentences) {
+    const sd = (sent.length / total) * duration;
+    const mid = accT + sd * 0.5;
+    if (sent.includes('?')) g.push({ type: 'headTilt', peakT: mid, dur: Math.max(sd * 0.8, 0.8), intensity: 0.8, lead: 'R' });
+    const items = sent.split(/[,;]|\band\b|\bor\b/).filter((x) => x.trim().length > 1);
+    if (items.length >= 3) {
+      const step = sd / items.length;
+      for (let i = 0; i < Math.min(items.length, 4); i++) {
+        g.push({ type: 'count', peakT: accT + step * (i + 0.5), dur: Math.max(step * 0.6, 0.25), intensity: 0.5, lead: i % 2 ? 'R' : 'L' });
+      }
+    }
+    if (sent.includes('!')) g.push({ type: 'beat', peakT: mid, dur: 0.55, intensity: 1.0, lead: 'R' });
+    const caps = sent.match(/\b[A-Z]{3,}\b/);
+    if (caps) {
+      g.push({ type: 'beat', peakT: accT + (sent.indexOf(caps[0]) / Math.max(sent.length, 1)) * sd, dur: 0.5, intensity: 0.8, lead: 'L' });
+    }
+    accT += sd;
+  }
+  return g;
+}
+
+// raised-cosine bump: 0 at the edges, 1 at the gesture peak
+function gestureEnvelope(d) {
+  const x = Math.max(-1.2, Math.min(1.2, d));
+  return Math.pow(Math.cos((x * Math.PI) / 2.4), 2);
+}
+
+function applyGestures(now) {
+  for (const g of gestures) {
+    const d = (now - g.peakT) / g.dur;
+    if (d < -1.2 || d > 1.2) continue;
+    const k = gestureEnvelope(d) * g.intensity * motionScale;
+    const L = g.lead === 'L';
+    switch (g.type) {
+      case 'headTilt':
+        if (bones.neck) bones.neck.rotation.z += k * 0.10;
+        if (bones.chest) bones.chest.rotation.z += k * 0.03;
+        break;
+      case 'beat': {
+        const arm = L ? bones.leftUpperArm : bones.rightUpperArm;
+        if (arm) arm.rotation.z += (L ? 1 : -1) * k * 0.22;   // small arm lift
+        if (bones.hips) bones.hips.rotation.z += k * 0.02;    // little hip pop
+        break;
+      }
+      case 'count': {
+        const arm = L ? bones.leftUpperArm : bones.rightUpperArm;
+        if (arm) arm.rotation.z += (L ? 1 : -1) * k * 0.1;
+        break;
+      }
+    }
+  }
+}
+
+// ----------------------------------------------------------------- speech
+const speechQueue = [];
+let playing = false;
+
+function playNextSpeech() {
+  if (!speechQueue.length) { playing = false; setState(State.IDLE); return; }
+  playing = true;
+  setState(State.SPEAKING);
+  const { text, pcm, sampleRate } = speechQueue.shift();
+  if (!pcm || pcm.byteLength < 2) { playNextSpeech(); return; }
+  const ctx = getAudioCtx();
+  const i16 = new Int16Array(pcm);
+  const f32 = new Float32Array(i16.length);
+  for (let i = 0; i < i16.length; i++) f32[i] = i16[i] / 32768;
+
+  const buffer = ctx.createBuffer(1, f32.length, sampleRate);
+  buffer.copyToChannel(f32, 0);
+
+  const src = ctx.createBufferSource();
+  src.buffer = buffer;
+  analyser = ctx.createAnalyser();
+  analyser.fftSize = 256;
+  src.connect(analyser);
+  analyser.connect(ctx.destination);
+
+  speechStartAt = ctx.currentTime;
+  gestures = planGestures(text, f32.length / sampleRate);
+
+  src.onended = () => {
+    activeSource = null;
+    playNextSpeech();
+  };
+  activeSource = src;
+  src.start();
+}
+
+function enqueueSpeech(text, pcm, sampleRate) {
+  speechQueue.push({ text, pcm, sampleRate });
+  if (!playing) playNextSpeech();
+}
+
+// -------------------------------------------------------------------- mic
+let speaking = false;
+let calibrating = true;
+let calFrames = 0;
+let calSum = 0;
+let threshold = 0.03;
+let recording = [];
+let silenceFrames = 0;
+let interruptFrames = 0;
+let SILENCE_LIMIT = 18;
+let MAX_FRAMES = 280;
+
+function f32ToI16(f32) {
+  const i16 = new Int16Array(f32.length);
+  for (let i = 0; i < f32.length; i++) {
+    const s = Math.max(-1, Math.min(1, f32[i]));
+    i16[i] = s < 0 ? s * 0x8000 : s * 0x7fff;
+  }
+  return i16.buffer;
+}
+
+function concatFloat32(chunks) {
+  let len = 0; for (const c of chunks) len += c.length;
+  const out = new Float32Array(len);
+  let off = 0;
+  for (const c of chunks) { out.set(c, off); off += c.length; }
+  return out;
+}
+
+function interrupt() {
+  if (activeSource) { try { activeSource.stop(); } catch (_) {} }
+  activeSource = null;
+  speechQueue.length = 0;
+  playing = false;
+  analyser = null;
+  speakLevel = 0;
+  gestures = [];
+  // start capturing the interrupting words immediately — don't lose them
+  recording = [];
+  silenceFrames = 0;
+  speaking = true;
+  busy = false;
+  setState(State.LISTENING);
+  console.log('INTERRUPTED');
+}
+
+async function finishUtterance() {
+  speaking = false;
+  const pcm = f32ToI16(concatFloat32(recording));
+  recording = [];
+  silenceFrames = 0;
+  setState(State.THINKING);
+  try {
+    const text = await window.api.transcribe(pcm, getAudioCtx().sampleRate);
+    if (!text) { setState(State.IDLE); return; }
+    window.api.respond(text); // fire-and-forget; speech streams back via onSpeech
+  } catch (e) {
+    console.error(e);
+    setState(State.IDLE);
+  }
+}
+
+function onAudio(e) {
+  const ch = e.inputBuffer.getChannelData(0);
+  let sum = 0;
+  for (let i = 0; i < ch.length; i++) sum += ch[i] * ch[i];
+  const rms = Math.sqrt(sum / ch.length);
+
+  if (calibrating) {
+    calFrames++; calSum += rms;
+    if (calFrames >= 40) { threshold = Math.max(calSum / calFrames * 4, 0.02); calibrating = false; setState(State.IDLE); }
+    return;
+  }
+
+  const isSpeech = rms > threshold;
+
+  // full duplex: while she's speaking, sustained user speech hard-interrupts her
+  if (state === State.SPEAKING) {
+    if (isSpeech && rms > threshold * 1.6) interruptFrames++;
+    else interruptFrames = 0;
+    if (interruptFrames > Math.round((0.35 * getAudioCtx().sampleRate) / 2048)) interrupt();
+    return;
+  }
+
+  if (isSpeech) { speaking = true; silenceFrames = 0; setState(State.LISTENING); }
+  if (speaking) {
+    recording.push(ch.slice(0));
+    if (!isSpeech) silenceFrames++;
+    if (silenceFrames > SILENCE_LIMIT || recording.length > MAX_FRAMES) finishUtterance();
+  }
+}
+
+async function initMic() {
+  const stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true } });
+  const ctx = getAudioCtx();
+  const sr = ctx.sampleRate;
+  SILENCE_LIMIT = Math.round((0.55 * sr) / 2048);   // fast turn-end
+  MAX_FRAMES = Math.round((12 * sr) / 2048);
+  const src = ctx.createMediaStreamSource(stream);
+  const proc = ctx.createScriptProcessor(2048, 1, 1); // deprecated but reliable in Electron
+  const mute = ctx.createGain(); mute.gain.value = 0;  // no echo of the mic
+  src.connect(proc);
+  proc.connect(mute);
+  mute.connect(ctx.destination);
+  proc.onaudioprocess = onAudio;
+}
+
+// ------------------------------------------------------------ render loop
+const clock = new THREE.Clock();
+let blinkTimer = 2.5;
+let blinkClose = 0;
+
+// ---- organic 1D value-noise (smooth, non-repeating) ----
+function makeNoise(seed) {
+  const perm = new Uint8Array(256);
+  for (let i = 0; i < 256; i++) perm[i] = i;
+  let s = seed >>> 0;
+  const rand = () => { s = (s * 1664525 + 1013904223) >>> 0; return s / 4294967296; };
+  for (let i = 255; i > 0; i--) { const j = (rand() * (i + 1)) | 0; const t = perm[i]; perm[i] = perm[j]; perm[j] = t; }
+  const smooth = (t) => t * t * (3 - 2 * t);
+  return (x) => {
+    const xi = Math.floor(x); const xf = x - xi; const u = smooth(xf);
+    const a = perm[xi & 255] / 255, b = perm[(xi + 1) & 255] / 255;
+    return a + (b - a) * u; // 0..1
+  };
+}
+const _n1 = makeNoise(1337);
+const _n2 = makeNoise(2024);
+const n1 = (x, o = 0) => _n1(x + o);          // 0..1
+const n2 = (x, o = 0) => n1(x, o) * 2 - 1;    // -1..1
+
+let nextShift = 3 + Math.random() * 4;  // seconds until next weight shift
+let shiftPhase = -1;
+let shiftDir = 1;
+let gazeTimer = 1 + Math.random() * 2;
+let gazeSx = 0, gazeSy = 1.4;
+
+function animate() {
+  requestAnimationFrame(animate);
+  const dt = Math.min(clock.getDelta(), 0.05);
+  const t = clock.elapsedTime;
+  if (!vrm) { renderer.render(scene, camera); return; }
+
+  const now = audioCtx ? audioCtx.currentTime : 0;
+  const isSpeaking = state === State.SPEAKING;
+
+  // ---- organic idle motion (noise, not metronomic sines) + weight shifts ----
+  const swayAmt = state === State.IDLE ? 1 : (isSpeaking ? 0.5 : 0.4);
+  const sway = n2(t * 0.45) * motionScale;            // hip sway
+  const breathe = Math.sin(t * 1.3) * (0.75 + 0.25 * n1(t * 0.9, 40)); // irregular breath
+  const shiftN = n2(t * 0.3, 100) * motionScale;      // slow weight drift
+  const fidgetN = n2(t * 0.65, 200) * motionScale;    // micro-motion
+
+  // occasional weight shift (smooth bump) — the "settle into a new stance" beat
+  nextShift -= dt;
+  if (nextShift <= 0) { nextShift = 4 + Math.random() * 6; shiftPhase = 0; shiftDir = Math.random() < 0.5 ? -1 : 1; }
+  let shiftEnv = 0;
+  if (shiftPhase >= 0) {
+    shiftPhase += dt / 1.5;
+    if (shiftPhase >= 1) { shiftPhase = -1; }
+    else { shiftEnv = Math.sin(shiftPhase * Math.PI); }
+  }
+
+  vrm.scene.position.y = breathe * 0.012;
+  if (bones.hips) {
+    bones.hips.rotation.z = 0.03 + sway * 0.12 * swayAmt + shiftEnv * shiftDir * 0.05;
+    bones.hips.rotation.x = shiftN * 0.03 + shiftEnv * shiftDir * 0.04;
+    bones.hips.position.x = -0.02 + (shiftN * 0.04 + shiftEnv * shiftDir * 0.06) * swayAmt;
+  }
+  if (bones.spine) {
+    bones.spine.rotation.z = -sway * 0.08 * swayAmt;
+    bones.spine.rotation.x = breathe * 0.02;
+  }
+  if (bones.chest) bones.chest.rotation.z = sway * 0.05 * swayAmt;
+  if (bones.neck) bones.neck.rotation.z = 0.03 + fidgetN * 0.09;
+  // arms: hang naturally at the sides (fixes the T-pose), relaxed elbow bend
+  if (bones.leftUpperArm) {
+    bones.leftUpperArm.rotation.z = -1.5 + fidgetN * 0.08;
+    bones.leftUpperArm.rotation.x = -0.06;
+  }
+  if (bones.rightUpperArm) {
+    bones.rightUpperArm.rotation.z = 1.5 - fidgetN * 0.08;
+    bones.rightUpperArm.rotation.x = -0.06;
+  }
+  if (bones.leftLowerArm) bones.leftLowerArm.rotation.x = -0.35 + n2(t * 0.5, 300) * 0.05;
+  if (bones.rightLowerArm) bones.rightLowerArm.rotation.x = -0.35 - n2(t * 0.5, 300) * 0.05;
+  if (bones.leftHand) bones.leftHand.rotation.z = 0.15;
+  if (bones.rightHand) bones.rightHand.rotation.z = -0.15;
+
+  // attentive forward lean + micro-nods while the user talks
+  if (state === State.LISTENING) {
+    if (bones.spine) bones.spine.rotation.x += 0.05 * motionScale;
+    if (bones.neck) bones.neck.rotation.z += Math.sin(t * 1.3) * 0.03 * motionScale;
+  }
+
+  // speech gestures on the audio clock (relative to when this sentence started)
+  if (isSpeaking) applyGestures(now - speechStartAt);
+
+  // gaze: saccade-style (occasional quick jumps, then hold) — not a metronomic drift
+  gazeTimer -= dt;
+  if (gazeTimer <= 0) {
+    gazeTimer = 1.5 + Math.random() * 3;
+    gazeSx = (Math.random() * 2 - 1) * (state === State.IDLE ? 0.5 : 0.15);
+    gazeSy = cam.eyeY + (Math.random() * 2 - 1) * 0.2;
+  }
+  let gx, gy;
+  if (state === State.LISTENING || isSpeaking) { gx = 0; gy = cam.eyeY; }
+  else if (state === State.THINKING) { gx = 0.4; gy = cam.eyeY + 0.25; }
+  else { gx = gazeSx; gy = gazeSy; }
+  lookTarget.position.x += (gx - lookTarget.position.x) * 0.10;
+  lookTarget.position.y += (gy - lookTarget.position.y) * 0.10;
+  lookTarget.position.z += (cam.dist - lookTarget.position.z) * 0.10;
+
+  // irregular blinking
+  blinkTimer -= dt;
+  if (blinkTimer <= 0) { blinkTimer = 2.5 + Math.random() * 4; blinkClose = 0.1 + Math.random() * 0.06; }
+  if (blinkClose > 0) { blinkClose -= dt; vrm.expressionManager.setValue('blink', 1); }
+  else vrm.expressionManager.setValue('blink', 0);
+
+  // ---- lipsync: envelope -> mouth, with viseme variation ----
+  if (analyser) {
+    const arr = new Float32Array(analyser.fftSize);
+    analyser.getFloatTimeDomainData(arr);
+    let s = 0;
+    for (let i = 0; i < arr.length; i++) s += arr[i] * arr[i];
+    speakLevel = Math.min(1, Math.sqrt(s / arr.length) * 7);
+    visemeT += dt * (4 + speakLevel * 8);
+    if (visemeT > 1) { visemeT = 0; viseme = VISEMES[(Math.random() * VISEMES.length) | 0]; }
+  } else {
+    speakLevel += (0 - speakLevel) * 0.2;
+  }
+
+  const curAa = vrm.expressionManager.getValue('aa') || 0;
+  vrm.expressionManager.setValue('aa', curAa + (speakLevel - curAa) * 0.35);
+  for (const v of VISEMES) {
+    if (v === 'aa') continue;
+    const target = v === viseme ? speakLevel * 0.6 : 0;
+    const cv = vrm.expressionManager.getValue(v) || 0;
+    vrm.expressionManager.setValue(v, cv + (target - cv) * 0.3);
+  }
+
+  // soft resting smile that brightens while she speaks
+  vrm.expressionManager.setValue('happy', 0.25 + speakLevel * 0.2);
+
+  vrm.update(dt);
+  renderer.render(scene, camera);
+}
+animate();
+
+// ---------------------------------------------------------------- startup
+window.addEventListener('resize', () => {
+  camera.aspect = window.innerWidth / window.innerHeight;
+  camera.updateProjectionMatrix();
+  renderer.setSize(window.innerWidth, window.innerHeight);
+});
+
+async function loadConfig() {
+  try {
+    const cfg = await window.api.config();
+    motionScale = cfg.reducedMotion ? 0.3 : 1;
+    bargeInEnabled = !!cfg.bargeIn;
+  } catch (_) { /* defaults: full motion, no barge-in */ }
+}
+
+window.api.onSpeech((d) => enqueueSpeech(d.text, d.pcm, d.sampleRate));
+window.api.onSpeechDone(() => { /* queue drains itself; nothing to do */ });
+
+Promise.all([loadConfig(), initMic()])
+  .then(() => { setState(State.IDLE); console.log(`MIC_READY sr=${getAudioCtx().sampleRate} motion=${motionScale}`); })
+  .catch((e) => { console.error('mic failed:', e); setStatus('Kim · no mic'); });
