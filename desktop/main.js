@@ -6,6 +6,7 @@ const path = require('path');
 const fs = require('fs');
 const { buildTools } = require('./tools');
 const { Memory } = require('./memory');
+const { ollamaChat, extractJSON } = require('./local');
 
 app.commandLine.appendSwitch('autoplay-policy', 'no-user-gesture-required');
 
@@ -84,15 +85,15 @@ async function consolidateMemory() {
     }),
     'Keep every array short — only what actually changed. Empty arrays are fine. Do not invent facts.',
   ].join('\n\n');
-  const out = await complete([{ role: 'system', content: 'You are the memory-consolidation engine. Output only valid JSON.' }, { role: 'user', content: prompt }], 1200);
-  const clean = out.replace(/```(?:json)?/g, '').trim();
-  const s = clean.indexOf('{');
-  const e = clean.lastIndexOf('}');
-  if (s === -1 || e <= s) throw new Error('no JSON in consolidation output');
-  const result = JSON.parse(clean.slice(s, e + 1));
-  mem.applyConsolidation(result);
+  const out = await ollamaChat(undefined, [
+    { role: 'system', content: 'You are the memory-consolidation engine. Output only valid JSON.' },
+    { role: 'user', content: prompt },
+  ], { maxTokens: 1200, temperature: 0.1 });
+  const result = extractJSON(out);
+  if (!result) throw new Error('local model returned no JSON');
+  await mem.applyConsolidation(result);
   history[0].content = systemPrompt();
-  console.log('[memory] consolidated ->', JSON.stringify(result).slice(0, 400));
+  console.log('[memory] consolidated (local) ->', JSON.stringify(result).slice(0, 400));
   return result;
 }
 
@@ -172,7 +173,12 @@ async function runTool(name, args) {
 
 // ------------------------------------------------------------- agent loop ---
 async function agentTurn(text, onSentence) {
-  history.push({ role: 'user', content: text });
+  let ctx = '';
+  try {
+    const rel = await mem.relevant(text, 6);
+    if (rel.length) ctx = '[relevant memories]\n' + rel.map(t => `- ${t}`).join('\n') + '\n\n';
+  } catch (_) {}
+  history.push({ role: 'user', content: ctx + text });
   for (let i = 0; i < 6; i++) {
     const reply = await streamComplete([history[0], ...history.slice(-14)], onSentence);
     const call = tryToolCall(reply);

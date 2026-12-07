@@ -68,7 +68,7 @@ function buildTools(env, ctx = {}) {
     run: async ({ query } = {}) => {
       const s = mem.load();
       return {
-        memories: mem.recall(query),
+        memories: await mem.recall(query),
         about_user: { name: s.user.name, notes: s.user.notes.map(e => e.text), likes: s.user.likes.map(e => e.text), dislikes: s.user.dislikes.map(e => e.text), corrections: s.user.corrections.map(e => e.text) },
         lessons: s.lessons.map(e => e.text),
         self: s.self.notes.map(e => e.text),

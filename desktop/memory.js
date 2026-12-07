@@ -3,6 +3,7 @@
 // Storage under brain/:  memory.json (structured) + log.ndjson (conversation).
 const fs = require('fs');
 const path = require('path');
+const { embed, cosine } = require('./local');
 
 function defaultMemory() {
   return {
@@ -57,24 +58,47 @@ class Memory {
   }
 
   // ---- immediate memory ops -----------------------------------------------
-  remember(text) {
+  async remember(text, meta = {}) {
     const m = this.load();
     const t = String(text).trim();
     if (!t) return { ok: true, stored: '' };
-    m.memories.push({ text: t, ts: Date.now() });
+    const entry = { text: t, ts: Date.now(), vec: null };
+    try { entry.vec = (await embed([t]))[0] || null; } catch (_) {}
+    m.memories.push(entry);
     if (m.memories.length > 500) m.memories = m.memories.slice(-500);
     this.save();
     return { ok: true, stored: t };
   }
 
-  recall(query) {
+  recall(query, k = 15) {
+    return this._recall(query, k, false);
+  }
+
+  async _recall(query, k, withScores) {
     const m = this.load();
-    let list = m.memories;
-    if (query) {
-      const q = String(query).toLowerCase();
-      list = list.filter(e => e.text.toLowerCase().includes(q));
+    if (!query || !String(query).trim()) {
+      const list = m.memories.slice(-k).map(e => e.text);
+      return withScores ? list.map(t => ({ text: t, score: 0 })) : list;
     }
-    return list.slice(-30).map(e => e.text);
+    try {
+      const qv = (await embed([String(query)]))[0];
+      if (qv) {
+        const scored = m.memories
+          .map(e => ({ text: e.text, score: e.vec ? cosine(qv, e.vec) : 0 }))
+          .filter(x => x.score > 0.2)
+          .sort((a, b) => b.score - a.score)
+          .slice(0, k);
+        if (scored.length) return withScores ? scored : scored.map(x => x.text);
+      }
+    } catch (_) {}
+    const q = String(query).toLowerCase();
+    const fallback = m.memories.filter(e => e.text.toLowerCase().includes(q)).slice(-k).map(e => e.text);
+    return withScores ? fallback.map(t => ({ text: t, score: 0 })) : fallback;
+  }
+
+  // top-k relevant memories with scores (for per-turn context injection)
+  relevant(query, k = 6) {
+    return this._recall(query, k, true);
   }
 
   forget(text) {
@@ -119,7 +143,6 @@ class Memory {
     if (m.user.likes.length) parts.push('He likes: ' + m.user.likes.slice(-10).map(e => e.text).join(' | '));
     if (m.user.dislikes.length) parts.push('He dislikes: ' + m.user.dislikes.slice(-10).map(e => e.text).join(' | '));
     if (m.user.corrections.length) parts.push('His corrections (honor these): ' + m.user.corrections.slice(-10).map(e => e.text).join(' | '));
-    if (m.memories.length) parts.push('Memories: ' + m.memories.slice(-20).map(e => e.text).join(' | '));
     if (m.lessons.length) parts.push('Lessons: ' + m.lessons.slice(-10).map(e => e.text).join(' | '));
     if (m.self.notes.length) parts.push('About yourself: ' + m.self.notes.slice(-8).map(e => e.text).join(' | '));
     return parts.length ? parts.join('\n') : '(nothing remembered yet — this is a fresh start)';
@@ -127,7 +150,7 @@ class Memory {
 
   // ---- consolidation ------------------------------------------------------
   // Apply an LLM-returned consolidation result object.
-  applyConsolidation(result) {
+  async applyConsolidation(result) {
     const m = this.load();
     const now = Date.now();
     const push = (arr, text) => {
@@ -141,7 +164,12 @@ class Memory {
       (result.user.dislikes || []).forEach(t => push(m.user.dislikes, t));
       (result.user.corrections || []).forEach(t => push(m.user.corrections, t));
     }
-    (result.memories || []).forEach(t => push(m.memories, t));
+    const newTexts = (result.memories || []).map(t => String(t).trim()).filter(Boolean);
+    if (newTexts.length) {
+      let vecs = [];
+      try { vecs = await embed(newTexts); } catch (_) {}
+      newTexts.forEach((t, i) => m.memories.push({ text: t, ts: now, vec: vecs[i] || null }));
+    }
     (result.lessons || []).forEach(t => push(m.lessons, t));
     (result.selfNotes || []).forEach(t => push(m.self.notes, t));
 
