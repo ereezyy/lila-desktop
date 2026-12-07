@@ -5,6 +5,7 @@ const path = require('path');
 const { exec } = require('child_process');
 const { Memory } = require('./memory');
 const { TaskQueue } = require('./tasks');
+const cli = require('./cli');
 
 function buildTools(env, ctx = {}) {
   const BRAIN_DIR = env.LILA_BRAIN_DIR || path.join(__dirname, 'brain');
@@ -267,6 +268,24 @@ function buildTools(env, ctx = {}) {
       return { status: res.status, reply: text.slice(0, 1000) };
     },
   };
+
+  // ---------------------------------------------------- external agent CLIs
+  // Bounded wrappers: fixed allowlist, read-only plan mode, timeout, output cap,
+  // scrubbed env (no vault secrets reach the child). Gated by the control plane.
+  const askCli = (key, label) => ({
+    desc: `ask ${label} (headless, read-only plan mode) for reasoning, code, or a second opinion; returns its text answer`,
+    args: { prompt: 'string' },
+    run: async ({ prompt }) => {
+      const r = await cli.run(key, prompt, { timeoutMs: 180000, maxBytes: 65536 });
+      if (r.error) return { error: `${label}: ${r.error}` };
+      if (r.timedOut) return { error: `${label}: timed out after ${Math.round((r.durationMs || 0) / 1000)}s` };
+      if (!r.ok) return { error: `${label} exited ${r.exitCode}`, stderr: (r.stderr || '').slice(0, 800), stdout: (r.stdout || '').slice(0, 800) };
+      return { answer: r.stdout, truncated: r.truncated, duration_ms: r.durationMs };
+    },
+  });
+  T.ask_gemini = askCli('gemini', 'Gemini CLI');
+  T.ask_grok = askCli('grok', 'Grok CLI');
+  T.ask_hermes = askCli('hermes', 'Hermes CLI');
 
   return T;
 }

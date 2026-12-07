@@ -28,4 +28,8 @@ module.exports = {
   add_task:        { risk: 'draft',   cost: 0, provider: 'local', effect: 'add a task' },
   list_tasks:      { risk: 'read',    cost: 0, provider: 'local', effect: 'list tasks' },
   complete_task:   { risk: 'draft',   cost: 0, provider: 'local', effect: 'mark a task done' },
+  // Phase 4 — bounded external agent CLI wrappers (headless, read-only plan mode)
+  ask_gemini:      { risk: 'side-effect', cost: 0.02, provider: 'cloud', effect: 'query Gemini CLI (headless, plan/read-only)', requiresApproval: true },
+  ask_grok:        { risk: 'side-effect', cost: 0.02, provider: 'cloud', effect: 'query Grok CLI (headless, plan/read-only)', requiresApproval: true },
+  ask_hermes:      { risk: 'side-effect', cost: 0.02, provider: 'cloud', effect: 'query Hermes CLI (headless, safe-mode)', requiresApproval: true },
 };
