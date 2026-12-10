@@ -16,6 +16,8 @@ const DOMAIN_MAP = {
   files: ['files_search', 'files_read', 'files_list'],
   slack: ['slack_search', 'slack_read_thread', 'slack_send_message'],
   web: ['web_read'],
+  computer: ['computer_screen_size', 'computer_screenshot', 'computer_move', 'computer_click', 'computer_type', 'computer_key', 'computer_drag', 'computer_scroll'],
+  chrome: ['chrome_launch', 'chrome_connect', 'chrome_list_tabs', 'chrome_new_tab', 'chrome_close', 'chrome_navigate', 'chrome_get_text', 'chrome_get_html', 'chrome_screenshot', 'chrome_click', 'chrome_type', 'chrome_key', 'chrome_wait', 'chrome_evaluate'],
 };
 
 // turn any {args: {a:'hint'}} tool shape into a permissive JSON schema

@@ -6,6 +6,8 @@ const { makeGraph } = require('./msgraph');
 const { makeSlack } = require('./slack');
 const { makeFiles } = require('./files');
 const { makeWeb } = require('./web');
+const { makeComputer } = require('./computer');
+const { makeChrome } = require('./chrome');
 
 function buildProviders({ env = process.env, brainDir, roots = [], defaultRepo = null } = {}) {
   const providers = [
@@ -15,6 +17,8 @@ function buildProviders({ env = process.env, brainDir, roots = [], defaultRepo =
     makeSlack({ env, brainDir }),
     makeFiles({ env, brainDir, roots }),
     makeWeb({ env, brainDir }),
+    makeComputer({ env, brainDir }),
+    makeChrome({ env, brainDir }),
   ];
 
   const tools = {};

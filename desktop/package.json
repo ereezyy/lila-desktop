@@ -5,7 +5,7 @@
   "main": "main.js",
   "scripts": {
     "start": "electron .",
-    "test": "node --test tests/guard.test.js tests/phase2.test.js tests/phase3.test.js tests/phase4.test.js tests/phase5.test.js tests/phase6.test.js tests/phase7.test.js",
+    "test": "node --test tests/guard.test.js tests/phase2.test.js tests/phase3.test.js tests/phase4.test.js tests/phase5.test.js tests/phase6.test.js tests/phase7.test.js tests/phase8.test.js",
     "prove": "electron . --prove",
     "google:auth": "node ../scripts/google-oauth.js",
     "ms:auth": "node ../scripts/ms-device-auth.js"

@@ -8,6 +8,8 @@ const DOMAIN_RULES = [
   { domain: 'files', re: /\b(file|folder|repo|codebase|project files?|read the project|search .* folder)\b/i },
   { domain: 'slack', re: /\b(slack|channel|team chat|standup|teams)\b/i },
   { domain: 'web', re: /\b(web|search the web|look up|website|page|url|article)\b/i },
+  { domain: 'chrome', re: /\b(chrome|browser|tab|navigate|go to|open (a )?(website|site)|webpage|login to|log in to|sign in to|fill (in|out) the (form|field)|on the page)\b/i },
+  { domain: 'computer', re: /\b(screen|capture the screen|screenshot|mouse|cursor|double-?click|right-?click|\bclick\b|\bdrag\b|\bscroll\b|keyboard|press (enter|escape|tab|ctrl|alt)|type (this|into|out)|paste|on (my |the )?screen)\b/i },
 ];
 
 const TASK_SIGNALS = /\b(find|get|check|read|draft|summari[sz]e|compare|send|create|schedule|open|search|pull up|review|list|what('| i)?s in)\b/i;
