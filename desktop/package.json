@@ -1,10 +1,14 @@
 {
   "name": "kim-desktop",
   "version": "0.1.0",
-  "description": "Kim — a 3D girl who lives on your desktop and talks back.",
+  "description": "Kim \u2014 a 3D girl who lives on your desktop and talks back.",
   "main": "main.js",
   "scripts": {
-    "start": "electron ."
+    "start": "electron .",
+    "test": "node --test tests/guard.test.js tests/phase2.test.js tests/phase3.test.js tests/phase4.test.js tests/phase5.test.js tests/phase6.test.js tests/phase7.test.js",
+    "prove": "electron . --prove",
+    "google:auth": "node ../scripts/google-oauth.js",
+    "ms:auth": "node ../scripts/ms-device-auth.js"
   },
   "devDependencies": {
     "electron": "^30.0.0"

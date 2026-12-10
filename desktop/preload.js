@@ -20,4 +20,13 @@ contextBridge.exposeInMainWorld('api', {
   quietToggle: () => ipcRenderer.invoke('quiet-toggle'),
   approveAction: (id) => ipcRenderer.invoke('approve-action', id),
   denyAction: (id) => ipcRenderer.invoke('deny-action', id),
+
+  // ---- phase 7: real task state ----
+  stop: () => ipcRenderer.invoke('stop'),
+  onActivity: (cb) => ipcRenderer.on('activity', (_e, d) => cb(d)),
+  onTaskState: (cb) => ipcRenderer.on('task_state', (_e, d) => cb(d)),
+  connections: () => ipcRenderer.invoke('connections'),
+  runs: (limit) => ipcRenderer.invoke('runs', limit),
+  runGet: (id) => ipcRenderer.invoke('run-get', id),
+  activitySnapshot: () => ipcRenderer.invoke('activity'),
 });

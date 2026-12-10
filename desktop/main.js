@@ -11,6 +11,9 @@ const { Guard } = require('./guard');
 const { makeExecutor } = require('./executor');
 const { loadSecrets } = require('./vault');
 const { TaskQueue } = require('./tasks');
+const { buildAgent } = require('./agent');
+const { makeVeniceLLM } = require('./llm');
+const TOOL_META = require('./toolmeta');
 
 app.commandLine.appendSwitch('autoplay-policy', 'no-user-gesture-required');
 
@@ -64,6 +67,36 @@ function systemPrompt() {
   return SYS + '\n\n## WHAT YOU REMEMBER\n' + mem.summary();
 }
 const history = [{ role: 'system', content: systemPrompt() }];
+
+// ------------------------------------------------------- phase 7: the agent ---
+// One typed registry, real providers, durable runs, activity bus. Chat turns
+// still stream through Venice exactly as before; task turns go through the
+// orchestrator, which owns execution and permissions.
+const PERSONA = SYS.split('\n\n').slice(0, 3).join('\n\n');
+const guardCfg = guard.loadConfig();
+if (!Array.isArray(guardCfg.projectRoots) || !guardCfg.projectRoots.length) {
+  guardCfg.projectRoots = [guardCfg.workspace, path.join(__dirname, '..')];
+  guard._saveConfig();
+}
+const AGENT = buildAgent({
+  env: process.env,
+  brainDir: BRAIN_DIR,
+  guard,
+  memory: mem,
+  legacyTools: TOOLS,
+  legacyMeta: TOOL_META,
+  llm: makeVeniceLLM({ apiKey: VENICE, model: MODEL }),
+  localChat: (prompt, opts = {}) => ollamaChat(undefined, [
+    { role: 'system', content: 'You route requests and extract structure. Reply with one JSON object and nothing else.' },
+    { role: 'user', content: prompt },
+  ], { maxTokens: opts.maxTokens || 120, temperature: 0.1 }),
+  name: NAME,
+  persona: PERSONA,
+  projectRoots: guardCfg.projectRoots,
+  defaultRepo: process.env.LILA_GITHUB_REPO || null,
+  onActivity: (ev) => { try { if (win && !win.isDestroyed()) win.webContents.send('activity', ev); } catch (_) {} },
+});
+AGENT.reconcile();
 
 // ---------------------------------------------------------------- venice ---
 async function complete(messages, maxTokens = 400) {
@@ -234,6 +267,7 @@ async function agentTurn(text, onSentence) {
 // ------------------------------------------------------------------- tts ---
 async function tts(text) {
   if (!text || !text.trim()) return { pcm: new ArrayBuffer(0), sampleRate: 24000 };
+  if (process.env.LILA_MUTE === '1') return { pcm: new ArrayBuffer(0), sampleRate: 24000 };
   const url = `https://api.deepgram.com/v1/speak?model=${VOICE}&encoding=linear16&sample_rate=24000`;
   const res = await fetch(url, {
     method: 'POST',
@@ -319,11 +353,32 @@ function makeSpeaker(event) {
   };
 }
 
-ipcMain.on('respond', (event, text) => {
+// ------------------------------------------------------- phase 7: turn flow ---
+// chat turn  -> persona reply, streamed sentence by sentence (unchanged)
+// task turn  -> orchestrator: route, plan, guarded execution, evidence, summary
+let currentRunCtl = null;
+let currentRunId = null;
+
+function splitSentences(text) {
+  return String(text || '')
+    .replace(/\*[^*]*\*/g, '')
+    .split(/(?<=[.!?])\s+/)
+    .map(s => s.trim())
+    .filter(Boolean);
+}
+
+ipcMain.on('respond', async (event, text) => {
   const spk = makeSpeaker(event);
+  const send = (ch, d) => { try { if (!event.sender.isDestroyed()) event.sender.send(ch, d); } catch (_) {} };
   currentTranscript = text;
-  agentTurn(text, (s) => spk.enqueue(s))
-    .then(async (finalText) => {
+  send('activity', { type: 'turn_start', text, ts: Date.now() });
+
+  const kind = AGENT.quickKind(text);
+  send('task_state', { state: kind === 'chat' ? 'thinking' : 'routing', label: kind === 'chat' ? 'thinking' : 'picking tools' });
+
+  try {
+    if (kind === 'chat') {
+      const finalText = await agentTurn(text, (s) => spk.enqueue(s));
       mem.appendTurn(text, finalText);
       if (process.env.LILA_AUTO_CONSOLIDATE === '1' && mem.needsConsolidation()) {
         consolidateMemory()
@@ -331,9 +386,68 @@ ipcMain.on('respond', (event, text) => {
           .catch((e) => console.error('[memory] auto-consolidation failed:', e.message));
       }
       await spk.done();
-    })
-    .then(() => { if (!event.sender.isDestroyed()) event.sender.send('speech-done'); })
-    .catch((e) => { console.error('respond err:', e.message); if (!event.sender.isDestroyed()) event.sender.send('speech-done'); });
+      send('task_state', { state: 'idle' });
+      send('speech-done');
+      return;
+    }
+
+    currentRunCtl = new AbortController();
+    send('task_state', { state: 'working', label: 'working' });
+    const res = await AGENT.orchestrator.runGoal(text, { signal: currentRunCtl.signal });
+    currentRunId = res.run && res.run.id;
+
+    if (res.kind === 'chat') {
+      const finalText = await agentTurn(text, (s) => spk.enqueue(s));
+      mem.appendTurn(text, finalText);
+      await spk.done();
+      send('speech-done');
+      return;
+    }
+
+    if (res.approval) {
+      pendingActions.unshift({
+        id: 'p' + Date.now().toString(36),
+        tool: res.approval.tool,
+        effect: res.approval.effect,
+        args: res.approval.args,
+        runId: res.run.id,
+        transcript: text,
+        ts: Date.now(),
+        status: 'pending',
+      });
+      pendingActions.length = Math.min(pendingActions.length, 20);
+    }
+
+    const spoken = res.spoken || (res.needsInput ? res.needsInput : 'Done.');
+    for (const s of splitSentences(spoken)) spk.enqueue(s);
+    mem.appendTurn(text, spoken);
+    await spk.done();
+    send('task_state', {
+      state: res.needsInput ? 'waiting' : (res.approval ? 'waiting' : 'idle'),
+      label: res.needsInput ? 'waiting on you' : (res.approval ? 'waiting for approval' : 'done'),
+      runId: res.run && res.run.id,
+    });
+    send('speech-done');
+  } catch (e) {
+    console.error('respond err:', e.message);
+    send('task_state', { state: 'idle', label: 'error' });
+    send('speech-done');
+  } finally {
+    currentRunCtl = null;
+  }
+});
+
+// stop: kill speech now, cancel pending work, report what already landed
+ipcMain.handle('stop', async () => {
+  if (currentRunCtl) currentRunCtl.abort();
+  const run = currentRunId ? AGENT.runstore.get(currentRunId) : null;
+  const done = run ? run.steps.filter(s => s.status === 'ok') : [];
+  return {
+    stopped: true,
+    runId: run ? run.id : null,
+    completed: done.map(s => ({ tool: s.tool, evidence: s.evidence })),
+    pending: run ? run.steps.filter(s => ['pending', 'running'].includes(s.status)).map(s => s.tool) : [],
+  };
 });
 
 ipcMain.handle('stt', (_e, pcm, sampleRate) => stt(pcm, sampleRate));
@@ -380,19 +494,38 @@ ipcMain.handle('board', () => {
 });
 ipcMain.handle('quiet-toggle', () => { guard.setQuiet(!guard.quiet.enabled); return guard.quiet; });
 ipcMain.handle('pending-actions', () => pendingActions);
-ipcMain.handle('approve-action', (_e, id) => {
+ipcMain.handle('approve-action', async (_e, id) => {
   const a = pendingActions.find(x => x.id === id);
   if (!a) return { ok: false, error: 'not found' };
   a.status = 'approved';
   guard.grantApproval(a.tool, 30);
+  // re-run the job now that the write is authorized (idempotent tools will not duplicate)
+  if (a.runId) {
+    const resumed = await AGENT.orchestrator.resume(a.runId, 'approved');
+    return { ok: true, resumed: resumed && resumed.run ? resumed.run.id : null, spoken: resumed && resumed.spoken };
+  }
   return { ok: true };
 });
 ipcMain.handle('deny-action', (_e, id) => {
   const i = pendingActions.findIndex(x => x.id === id);
   if (i === -1) return { ok: false, error: 'not found' };
+  const a = pendingActions[i];
+  if (a.runId) {
+    const run = AGENT.runstore.get(a.runId);
+    if (run) AGENT.runstore.finish(run, { status: 'cancelled', spoken: 'Stopped — you denied that action.' });
+  }
   pendingActions.splice(i, 1);
   return { ok: true };
 });
+
+// ---- phase 7: connections, runs, activity ----
+ipcMain.handle('connections', () => AGENT.connections());
+ipcMain.handle('runs', (_e, limit) => AGENT.runstore.list(limit || 8).map(r => AGENT.runstore.resumeView(r)));
+ipcMain.handle('run-get', (_e, id) => {
+  const r = AGENT.runstore.get(id);
+  return r ? AGENT.runstore.resumeView(r) : null;
+});
+ipcMain.handle('activity', () => AGENT.activity.snapshot());
 
 // ---------------------------------------------------------------- window ---
 let win;
@@ -424,16 +557,29 @@ function createWindow() {
   });
   win.webContents.on('did-fail-load', (_e, code, desc) => console.log(`[renderer] did-fail-load ${code} ${desc}`));
   win.webContents.on('render-process-gone', (_e, d) => console.log(`[renderer] render-process-gone ${d.reason}`));
-  if (process.env.LILA_SCREENSHOT === '1') {
+  if (process.env.LILA_SCREENSHOT === '1' || process.env.LILA_DEMO) {
+    // demo mode drives one real task through the real IPC path so the activity
+    // panel and body can be captured mid-work
+    if (process.env.LILA_DEMO) {
+      win.webContents.on('did-finish-load', () => {
+        setTimeout(() => {
+          win.webContents.executeJavaScript(`window.api.respond(${JSON.stringify(process.env.LILA_DEMO)})`).catch(() => {});
+        }, 3000);
+      });
+    }
     win.webContents.on('did-finish-load', () => {
-      for (let i = 0; i < 3; i++) {
+      const delays = process.env.LILA_DEMO ? [3000, 9000, 15000, 22000, 30000, 40000] : [9000, 10300, 11600];
+      delays.forEach((d, i) => {
         setTimeout(async () => {
           try {
             const img = await win.webContents.capturePage();
             fs.writeFileSync(path.join(__dirname, `shot_${i}.png`), img.toPNG());
             console.log(`SHOT_SAVED shot_${i}.png`);
           } catch (e) { console.log('SHOT_ERR', e.message); }
-        }, 9000 + i * 1300);
+        }, d);
+      });
+      if (process.env.LILA_DEMO) {
+        setTimeout(() => { if (process.env.LILA_DEMO_KEEP !== '1') app.quit(); }, 34000);
       }
     });
   }
@@ -442,6 +588,19 @@ function createWindow() {
 app.whenReady().then(() => {
   Menu.setApplicationMenu(null);
   session.defaultSession.setPermissionRequestHandler((_wc, permission, cb) => cb(true));
+
+  // `npm run prove` — run the verification scenarios inside the real app process
+  if (process.argv.includes('--prove') || process.env.LILA_PROVE === '1') {
+    const { runProof } = require('./prove');
+    runProof({ brainDir: BRAIN_DIR, env: process.env, guard, appConnections: AGENT.connections })
+      .then((r) => {
+        console.log(`\nPROVE ${r.pass} passed / ${r.fail} failed`);
+        app.exit(r.fail ? 1 : 0);
+      })
+      .catch((e) => { console.error('PROVE CRASH', e); app.exit(2); });
+    return;
+  }
+
   createWindow();
   globalShortcut.register('CommandOrControl+Shift+K', () => app.quit());
   app.on('activate', () => { if (BrowserWindow.getAllWindows().length === 0) createWindow(); });

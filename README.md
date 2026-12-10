@@ -1,5 +1,19 @@
 # Lila — desktop companion (voice brain)
 
+**Phase 7 (current):** the Electron app in `desktop/` is the product — avatar, voice,
+chat, and now real tool use. See [`desktop/PHASE7.md`](desktop/PHASE7.md) for what shipped,
+which integrations are verified vs. pending access, and the proof results.
+
+```bash
+cd desktop
+npm install
+npm start          # the companion
+npm test           # 22 unit/integration tests
+npm run prove      # 9 verification scenarios inside the real app
+```
+
+The Python script below is the original voice loop, kept as a fallback.
+
 Voice loop only, for now: **mic → Deepgram STT → Venice LLM → Deepgram TTS → speakers.**
 Every API leg is verified live against the keys in `.env`. The mic/speaker path is
 written but untested on this box — run it and report what breaks.

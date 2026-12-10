@@ -544,6 +544,84 @@ function addChat(role, text) {
 window.api.onSpeech((d) => { enqueueSpeech(d.text, d.pcm, d.sampleRate); addChat('kim', d.text); });
 window.api.onSpeechDone(() => { /* queue drains itself; nothing to do */ });
 
+// ------------------------------------------------- phase 7: task state → body
+// The activity panel and her body read from the same stream: listening,
+// thinking, working, waiting for approval, speaking. No fake states.
+const actEl = document.getElementById('activity');
+const actLabelEl = document.getElementById('actlabel');
+
+function showActivity(state, label) {
+  actEl.dataset.state = state;
+  actLabelEl.textContent = label;
+  actEl.classList.toggle('show', state !== 'idle');
+}
+
+function setTaskState(state, label) {
+  showActivity(state, label || state);
+  if (state === 'working' || state === 'routing' || state === 'thinking' || state === 'waiting') {
+    busy = true;
+    if (state !== 'speaking' && state !== 'listening') setState(State.THINKING);
+    setStatus(`Kim · ${label || state}`);
+  } else if (state === 'idle') {
+    busy = false;
+    if (state !== 'speaking') setState(State.IDLE);
+  } else if (state === 'error') {
+    busy = false;
+    setStatus(`Kim · ${label || 'error'}`);
+  }
+}
+
+window.api.onTaskState((d) => {
+  if (!d) return;
+  setTaskState(d.state, d.label);
+  if (d.runId) lastRunId = d.runId;
+});
+
+window.api.onActivity((ev) => {
+  if (!ev) return;
+  if (ev.type === 'step' && ev.status === 'running') showActivity('working', ev.label || ev.tool);
+  else if (ev.type === 'needs_input') { showActivity('waiting', 'waiting on you'); addChat('kim', ev.question); }
+  else if (ev.type === 'run_restored') {
+    showActivity('waiting', `restored ${ev.count} unfinished task(s)`);
+    addChat('kim', `I picked up where we left off — ${ev.count} unfinished task(s) restored.`);
+  } else if (ev.type === 'run_done' && ev.status === 'waiting_approval') {
+    showActivity('waiting', 'waiting for your approval');
+  } else if (ev.type === 'step' && (ev.status === 'ok' || ev.status === 'blocked')) {
+    showActivity('working', ev.label || ev.tool);
+  }
+});
+
+// --------------------------------------------------------------- stop control
+let lastRunId = null;
+
+function stopSpeech() {
+  if (activeSource) { try { activeSource.stop(); } catch (_) {} }
+  activeSource = null;
+  speechQueue.length = 0;
+  playing = false;
+  analyser = null;
+  speakLevel = 0;
+  gestureFade = 1;             // settle the pose instead of snapping
+  busy = false;
+  setState(State.IDLE);
+}
+
+async function doStop() {
+  stopSpeech();
+  let report = null;
+  try { report = await window.api.stop(); } catch (_) {}
+  const done = (report && report.completed) || [];
+  const pending = (report && report.pending) || [];
+  const msg = done.length
+    ? `Stopped. These already went through: ${done.map(d => d.tool).join(', ')}.${pending.length ? ` Cancelled: ${pending.join(', ')}.` : ''}`
+    : 'Stopped before anything ran.';
+  addChat('kim', msg);
+  showActivity('idle', 'stopped');
+}
+
+document.getElementById('actstop').addEventListener('click', (e) => { e.stopPropagation(); doStop(); });
+window.addEventListener('keydown', (e) => { if (e.key === 'Escape') doStop(); });
+
 Promise.all([loadConfig(), initMic()])
   .then(() => { setState(State.IDLE); console.log(`MIC_READY sr=${getAudioCtx().sampleRate} motion=${motionScale}`); })
   .catch((e) => { console.error('mic failed:', e); setStatus('Kim · no mic'); });
@@ -594,6 +672,8 @@ Promise.all([loadConfig(), initMic()])
   async function refreshBoard() {
     try {
       const b = await window.api.board();
+      const conns = await window.api.connections().catch(() => []);
+      const runs = await window.api.runs(4).catch(() => []);
       const el = document.getElementById('view-board');
       const badge = b.needsReview ? '<span class="badge">needs review</span>' : '';
       const ticker = (b.activity || []).slice().reverse().map((a) =>
@@ -615,6 +695,10 @@ Promise.all([loadConfig(), initMic()])
         <div class="row"><span class="k">Streak</span><span class="v">${b.streak}d clean</span></div>
         <div class="row"><span class="k">Quiet</span><span class="v"><button id="quietbtn" style="background:rgba(255,255,255,.1);border:1px solid rgba(255,255,255,.2);border-radius:6px;color:#eee;padding:2px 8px;cursor:pointer">${b.quiet && b.quiet.enabled ? 'ON' : 'OFF'}</button></span></div>
         <div class="row"><span class="k">Pending consent</span><span class="v">${b.pending}</span></div>
+        <h4>Connections</h4>
+        ${(conns || []).map((c) => `<div class="row"><span class="k">${c.label}</span><span class="v">${c.status}${c.account ? ' · ' + c.account : ''}</span></div>`).join('') || '<div>none reported</div>'}
+        <h4>Runs</h4>
+        ${(runs || []).map((r) => `<div class="row"><span class="k">${(r.goal || '').slice(0, 38)}</span><span class="v">${r.status}</span></div>`).join('') || '<div>no runs yet</div>'}
         ${pa ? `<h4>Pending actions (review transcript)</h4>${pa}` : ''}
         <h4>Activity</h4>
         <div id="ticker">${ticker || '<div>no activity yet</div>'}</div>
