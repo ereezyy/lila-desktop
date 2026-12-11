@@ -54,6 +54,16 @@ function fail(name, detail) { return { name, ok: false, detail }; }
 
 async function runProof({ brainDir, env, guard, appConnections, log = console.log }) {
   const results = [];
+  // verification changes guard state to exercise approval paths — put it back
+  const cfg0 = guard.loadConfig();
+  const guardSnapshot = { mode: cfg0.mode, preApproved: [...(cfg0.preApproved || [])], approvals: [...(cfg0.approvals || [])] };
+  const restoreGuard = () => {
+    const cfg = guard.loadConfig();
+    cfg.mode = guardSnapshot.mode;
+    cfg.preApproved = guardSnapshot.preApproved;
+    cfg.approvals = guardSnapshot.approvals;
+    guard._saveConfig();
+  };
   const record = (r) => { results.push(r); log(`${r.ok ? 'PASS' : 'FAIL'}  ${r.name}${r.detail ? ' — ' + String(r.detail).replace(/\s+/g, ' ').slice(0, 200) : ''}`); return r; };
 
   const gh = makeGitHub({ env, brainDir, defaultRepo: env.LILA_GITHUB_REPO || 'ereezyy/WaveForge' });
@@ -269,6 +279,17 @@ async function runProof({ brainDir, env, guard, appConnections, log = console.lo
   } catch (e) {
     record(fail('app_capability_board', e.message));
   }
+
+  // ------------------------------------------- 10. human interface (phase 9)
+  try {
+    const { runCommsProof } = require('./comms');
+    const commsResults = await runCommsProof({ brainDir, env, guard, log: () => {} });
+    for (const r of commsResults) record(r);
+  } catch (e) {
+    record(fail('comms_layer', e.message));
+  }
+
+  restoreGuard();
 
   const out = {
     ranAt: new Date().toISOString(),

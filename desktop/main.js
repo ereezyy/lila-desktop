@@ -13,6 +13,7 @@ const { loadSecrets } = require('./vault');
 const { TaskQueue } = require('./tasks');
 const { buildAgent } = require('./agent');
 const { makeVeniceLLM } = require('./llm');
+const { Comms } = require('./comms');
 const TOOL_META = require('./toolmeta');
 
 app.commandLine.appendSwitch('autoplay-policy', 'no-user-gesture-required');
@@ -97,6 +98,19 @@ const AGENT = buildAgent({
   onActivity: (ev) => { try { if (win && !win.isDestroyed()) win.webContents.send('activity', ev); } catch (_) {} },
 });
 AGENT.reconcile();
+
+// ------------------------------------------------ phase 8: the human interface ---
+// Briefs out, decisions in. Same evidence the run recorded, one shape everywhere.
+const COMMS = new Comms({
+  brainDir: BRAIN_DIR,
+  env: process.env,
+  guard,
+  runstore: AGENT.runstore,
+  orchestrator: AGENT.orchestrator,
+  audit: (event, data) => guard.audit(event, data),
+  desktopSend: (brief) => { try { if (win && !win.isDestroyed()) win.webContents.send('brief', brief); } catch (_) {} },
+});
+AGENT.orchestrator.setContext(() => COMMS.priorities.promptLine());
 
 // ---------------------------------------------------------------- venice ---
 async function complete(messages, maxTokens = 400) {
@@ -395,6 +409,8 @@ ipcMain.on('respond', async (event, text) => {
     send('task_state', { state: 'working', label: 'working' });
     const res = await AGENT.orchestrator.runGoal(text, { signal: currentRunCtl.signal });
     currentRunId = res.run && res.run.id;
+    // brief + inbox are derived from the run record, not from how it felt
+    if (res.run) COMMS.onRunDone(res.run).catch((e) => console.error('comms:', e.message));
 
     if (res.kind === 'chat') {
       const finalText = await agentTurn(text, (s) => spk.enqueue(s));
@@ -442,6 +458,7 @@ ipcMain.handle('stop', async () => {
   if (currentRunCtl) currentRunCtl.abort();
   const run = currentRunId ? AGENT.runstore.get(currentRunId) : null;
   const done = run ? run.steps.filter(s => s.status === 'ok') : [];
+  if (run) COMMS.onRunDone(run).catch((e) => console.error('comms:', e.message));
   return {
     stopped: true,
     runId: run ? run.id : null,
@@ -527,6 +544,18 @@ ipcMain.handle('run-get', (_e, id) => {
 });
 ipcMain.handle('activity', () => AGENT.activity.snapshot());
 
+// ---- phase 8: human interface (briefs out, decisions in) ----
+ipcMain.handle('comms-state', () => COMMS.state());
+ipcMain.handle('comms-decide', (_e, id, action) => COMMS.decide(id, action));
+ipcMain.handle('comms-brief', () => COMMS.lastBrief);
+ipcMain.handle('comms-send', async () => {
+  if (!COMMS.lastBrief) return { ok: false, error: 'no brief yet' };
+  return { ok: true, sent: await COMMS.deliver(COMMS.lastBrief) };
+});
+ipcMain.handle('priority-add', (_e, text, opts) => COMMS.priorities.add(text, opts || {}));
+ipcMain.handle('priority-remove', (_e, id) => COMMS.priorities.remove(id));
+ipcMain.handle('priority-list', () => COMMS.priorities.list());
+
 // ---------------------------------------------------------------- window ---
 let win;
 function createWindow() {
@@ -565,6 +594,16 @@ function createWindow() {
         setTimeout(() => {
           win.webContents.executeJavaScript(`window.api.respond(${JSON.stringify(process.env.LILA_DEMO)})`).catch(() => {});
         }, 3000);
+        // open the inbox once the run has produced a brief, so the screenshot shows it
+        if (process.env.LILA_DEMO_INBOX === '1') {
+          setTimeout(() => {
+            win.webContents.executeJavaScript(`
+              document.getElementById('panel').classList.add('open');
+              const t = document.querySelector('.tab[data-tab="inbox"]');
+              if (t) t.click();
+            `).catch(() => {});
+          }, 16000);
+        }
       });
     }
     win.webContents.on('did-finish-load', () => {

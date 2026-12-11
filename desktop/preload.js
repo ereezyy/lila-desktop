@@ -29,4 +29,14 @@ contextBridge.exposeInMainWorld('api', {
   runs: (limit) => ipcRenderer.invoke('runs', limit),
   runGet: (id) => ipcRenderer.invoke('run-get', id),
   activitySnapshot: () => ipcRenderer.invoke('activity'),
+
+  // ---- phase 8: briefs, decisions, priorities ----
+  commsState: () => ipcRenderer.invoke('comms-state'),
+  decide: (id, action) => ipcRenderer.invoke('comms-decide', id, action),
+  latestBrief: () => ipcRenderer.invoke('comms-brief'),
+  sendBrief: () => ipcRenderer.invoke('comms-send'),
+  addPriority: (text, opts) => ipcRenderer.invoke('priority-add', text, opts),
+  removePriority: (id) => ipcRenderer.invoke('priority-remove', id),
+  priorities: () => ipcRenderer.invoke('priority-list'),
+  onBrief: (cb) => ipcRenderer.on('brief', (_e, d) => cb(d)),
 });

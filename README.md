@@ -1,15 +1,17 @@
 # Lila — desktop companion (voice brain)
 
-**Phase 7 (current):** the Electron app in `desktop/` is the product — avatar, voice,
-chat, and now real tool use. See [`desktop/PHASE7.md`](desktop/PHASE7.md) for what shipped,
-which integrations are verified vs. pending access, and the proof results.
+**Current:** the Electron app in `desktop/` is the product — avatar, voice, chat, real
+tool use (Phase 7), screen + Chrome control (Phase 8), and a human interface that delivers
+verified briefs, collects approvals, and carries his priorities (Phase 9).
+See [`desktop/PHASE7.md`](desktop/PHASE7.md), [`desktop/PHASE8.md`](desktop/PHASE8.md),
+[`desktop/PHASE9.md`](desktop/PHASE9.md).
 
 ```bash
 cd desktop
 npm install
 npm start          # the companion
-npm test           # 22 unit/integration tests
-npm run prove      # 9 verification scenarios inside the real app
+npm test           # 39 unit/integration tests
+npm run prove      # 13 verification scenarios inside the real app
 ```
 
 The Python script below is the original voice loop, kept as a fallback.

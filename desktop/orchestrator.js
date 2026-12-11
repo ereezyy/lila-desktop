@@ -102,9 +102,10 @@ function makeOrchestrator(deps) {
   const {
     registry, guard, runstore, activity, llm, localChat,
     connections = async () => [], domainMap = {}, name = 'Lila',
-    persona = '', memory = null, now = () => new Date(),
+    persona = '', memory = null, now = () => new Date(), contextLine = null,
   } = deps;
 
+  let contextFn = typeof contextLine === 'function' ? contextLine : null;
   const emit = (ev) => { try { activity && activity.emit(ev); } catch (_) {} };
 
   // ask_user is control flow; make sure it exists even if the host forgot
@@ -131,6 +132,7 @@ function makeOrchestrator(deps) {
     }).filter(Boolean).join('\n');
     return [
       persona,
+      contextFn ? contextFn() : '',
       `You are acting as a tool-using assistant right now. Today is ${now().toString()}.`,
       'RULES:',
       '1. To act, emit EXACTLY one JSON object on its own line: {"tool":"<name>","args":{...}} or {"actions":[{...},{...}]} for independent reads. No prose around it.',
@@ -140,6 +142,7 @@ function makeOrchestrator(deps) {
       '5. Writes (send, create, post, delete) need approval; propose them and report exactly what will be created.',
       '6. Prefer the smallest chain that finishes the job: search -> read -> compare -> draft.',
       '7. When you are done, reply in character, short and spoken, listing what succeeded, what is blocked, and any record id or link.',
+      '8. Use the narrowest tool that answers the question. Do not use run_command or any shell/terminal tool unless the user explicitly asks for a shell command, and never to work around a tool that returned an error.',
       `CONNECTED ACCOUNTS:\n${capabilitiesText(conns)}`,
       `TOOLS:\n${toolLines || '(none available for this request)'}`,
     ].filter(Boolean).join('\n\n');
@@ -240,6 +243,11 @@ function makeOrchestrator(deps) {
     try {
       const invoked = def.run(v.args, { signal: ctrl.signal, runId: run.id, idempotencyKey: `${run.id}:${def.name}:${JSON.stringify(v.args)}` });
       const raw = await Promise.race([Promise.resolve(invoked), timeoutPromise, abortPromise]);
+      // A tool that answers `{error: …}` has failed. Never let that pass as a
+      // verified result — that would put an unverified claim in a brief.
+      if (raw && typeof raw === 'object' && raw.error && raw.status === undefined && raw.ok === undefined) {
+        throw new ToolError(typeof raw.error === 'string' ? 'tool_error' : 'tool_error', String(raw.error.message || raw.error), { status: STATUS.ERROR, detail: raw.error });
+      }
       const duration = Date.now() - started;
       guard.record(meta, true, duration, oneLine(raw));
       const evidence = evidenceOf(raw);
@@ -466,7 +474,11 @@ function makeOrchestrator(deps) {
     return runGoal(cont, {});
   }
 
-  return { runGoal, resume, summarize, executeStep, parseActions };
+  return {
+    runGoal, resume, summarize, executeStep, parseActions,
+    // late binding: the host can attach standing priorities after construction
+    setContext(fn) { contextFn = typeof fn === 'function' ? fn : null; },
+  };
 }
 
 module.exports = { makeOrchestrator, parseActions, normalizeToolCalls, resolveRefs, evidenceOf, oneLine };

@@ -622,6 +622,20 @@ async function doStop() {
 document.getElementById('actstop').addEventListener('click', (e) => { e.stopPropagation(); doStop(); });
 window.addEventListener('keydown', (e) => { if (e.key === 'Escape') doStop(); });
 
+// ---------------------------------------------------------- phase 8: briefs in
+// A brief is the same object Telegram/SMS would get — the desktop just shows it
+// in the inbox instead of a chat bubble, with the decision attached.
+window.api.onBrief((brief) => {
+  if (!brief) return;
+  const first = String(brief.text || '').split('\n')[0];
+  if (first) addChat('kim', first);
+  const needs = brief.status === 'waiting_approval' || brief.status === 'waiting_input';
+  showActivity(needs ? 'waiting' : 'idle', needs ? 'needs your call' : 'result ready');
+  if (!needs) setTimeout(() => showActivity('idle', ''), 4000);
+  if (window.__refreshInbox) window.__refreshInbox();
+});
+setInterval(() => { if (window.__refreshInbox) window.__refreshInbox(); }, 30000);
+
 Promise.all([loadConfig(), initMic()])
   .then(() => { setState(State.IDLE); console.log(`MIC_READY sr=${getAudioCtx().sampleRate} motion=${motionScale}`); })
   .catch((e) => { console.error('mic failed:', e); setStatus('Kim · no mic'); });
@@ -641,8 +655,10 @@ Promise.all([loadConfig(), initMic()])
       tab.classList.add('active');
       const which = tab.dataset.tab;
       document.getElementById('view-chat').style.display = which === 'chat' ? '' : 'none';
+      document.getElementById('view-inbox').style.display = which === 'inbox' ? '' : 'none';
       document.getElementById('view-board').style.display = which === 'board' ? '' : 'none';
       if (which === 'board') refreshBoard();
+      if (which === 'inbox') refreshInbox();
     });
   });
 
@@ -668,6 +684,107 @@ Promise.all([loadConfig(), initMic()])
     listenMode = listenMode === 'ptt' ? 'always' : 'ptt';
     updateMicState();
   });
+
+  // ------------------------------------------------------------ inbox (phase 8)
+  function esc(s) {
+    return String(s == null ? '' : s).replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+  }
+
+  async function refreshInbox() {
+    const el = document.getElementById('view-inbox');
+    if (!el) return;
+    let s;
+    try { s = await window.api.commsState(); } catch (e) { el.innerHTML = `<div>inbox unavailable: ${esc(e.message)}</div>`; return; }
+    const badge = document.getElementById('inboxcount');
+    if (badge) {
+      badge.textContent = String(s.pending.length);
+      badge.style.display = s.pending.length ? '' : 'none';
+    }
+
+    const item = (i) => {
+      const kindColor = i.kind === 'approval' ? '#ffb020' : i.kind === 'question' ? '#7a8cff' : '#2f9e5f';
+      const meta = [
+        i.tool ? `<b>${esc(i.tool)}</b>` : null,
+        i.effect ? esc(i.effect) : null,
+        i.account ? `account: ${esc(i.account)}` : null,
+        i.destination ? `to: ${esc(i.destination)}` : null,
+      ].filter(Boolean).join(' · ');
+      const payload = i.content || (i.brief && i.brief.text) || null;
+      const body = payload
+        ? `<div style="margin:4px 0;padding:6px;background:rgba(255,255,255,.04);border-radius:6px;white-space:pre-wrap;word-break:break-word;max-height:140px;overflow-y:auto;overflow-x:hidden;font:10px/1.45 ui-monospace,monospace">${esc(payload)}</div>`
+        : '';
+      const actions = i.kind === 'approval'
+        ? `<button class="ix-ok" data-id="${i.id}" style="background:#2f9e5f;border:0;border-radius:6px;color:#fff;padding:3px 10px;cursor:pointer;margin-right:6px">Approve</button><button class="ix-no" data-id="${i.id}" style="background:#e5484d;border:0;border-radius:6px;color:#fff;padding:3px 10px;cursor:pointer">Deny</button>`
+        : i.kind === 'question'
+          ? `<button class="ix-answer" data-id="${i.id}" style="background:rgba(255,255,255,.1);border:1px solid rgba(255,255,255,.2);border-radius:6px;color:#eee;padding:3px 10px;cursor:pointer">Answer in chat</button>`
+          : '';
+      return `<div style="padding:6px 0;border-bottom:1px solid rgba(255,255,255,.07)">
+        <div><span style="color:${kindColor};font-weight:700;font-size:10px;text-transform:uppercase">${esc(i.kind)}</span>
+          ${meta ? `<span style="color:#9a9aa5"> · ${meta}</span>` : ''}</div>
+        ${i.question ? `<div style="margin-top:2px">${esc(i.question)}</div>` : ''}
+        ${body}
+        <div style="margin-top:4px">${actions}</div>
+      </div>`;
+    };
+
+    const recent = (s.lastBrief && s.lastBrief.text) ? `<h4>Last verified result</h4><pre style="white-space:pre-wrap;word-break:break-word;overflow-x:hidden;font:10px/1.4 ui-monospace,monospace;color:#cfcfd8;margin:0">${esc(s.lastBrief.text)}</pre>` : '';
+    const prios = (s.priorities || []).map(p =>
+      `<div class="row"><span class="k">${esc(p.text)}</span><span class="v">${esc(p.scope)} · w${p.weight} <button class="pr-del" data-id="${p.id}" style="background:none;border:0;color:#e5484d;cursor:pointer">×</button></span></div>`
+    ).join('') || '<div style="color:#8a8a95">no priorities set — add what matters and she leads with it</div>';
+    const chans = (s.channels || []).map(c =>
+      `<div class="row"><span class="k">${esc(c.label)}</span><span class="v">${esc(c.status)}${c.note ? ` · ${esc(c.note)}` : ''}</span></div>`
+    ).join('');
+
+    el.innerHTML = `
+      <h4>Decisions (${s.pending.length})</h4>
+      ${s.pending.map(item).join('') || '<div style="color:#8a8a95">nothing waiting on you</div>'}
+      <h4>Priorities</h4>
+      ${prios}
+      <div id="prirow" style="display:flex;gap:6px;margin-top:6px">
+        <input id="priinput" placeholder="add a priority…" style="flex:1;background:rgba(255,255,255,.07);border:1px solid rgba(255,255,255,.15);border-radius:8px;color:#eee;padding:4px 6px;font:11px system-ui" />
+        <button id="priadd" style="background:rgba(255,255,255,.1);border:1px solid rgba(255,255,255,.2);border-radius:8px;color:#eee;padding:4px 10px;cursor:pointer">add</button>
+      </div>
+      <h4>Channels</h4>
+      ${chans || '<div style="color:#8a8a95">none</div>'}
+      ${recent}
+    `;
+
+    el.querySelectorAll('.ix-ok').forEach(b => b.addEventListener('click', async () => {
+      b.disabled = true;
+      const r = await window.api.decide(b.dataset.id, 'approve');
+      addChat('kim', r && r.ok ? 'Approved — running it now.' : `Couldn't approve: ${(r && r.error) || 'unknown error'}`);
+      refreshInbox();
+    }));
+    el.querySelectorAll('.ix-no').forEach(b => b.addEventListener('click', async () => {
+      b.disabled = true;
+      await window.api.decide(b.dataset.id, 'deny');
+      addChat('kim', 'Denied — nothing was sent.');
+      refreshInbox();
+    }));
+    el.querySelectorAll('.ix-answer').forEach(b => b.addEventListener('click', () => {
+      panel.classList.remove('open');
+      document.querySelector('.tab[data-tab="chat"]').click();
+      chatInput.focus();
+    }));
+    el.querySelectorAll('.pr-del').forEach(b => b.addEventListener('click', async () => {
+      await window.api.removePriority(b.dataset.id);
+      refreshInbox();
+    }));
+    const addBtn = document.getElementById('priadd');
+    const addInput = document.getElementById('priinput');
+    if (addBtn && addInput) {
+      const submit = async () => {
+        const v = addInput.value.trim();
+        if (!v) return;
+        await window.api.addPriority(v, { scope: 'all', weight: 1 });
+        addInput.value = '';
+        refreshInbox();
+      };
+      addBtn.addEventListener('click', submit);
+      addInput.addEventListener('keydown', (e) => { if (e.key === 'Enter') submit(); });
+    }
+  }
+  window.__refreshInbox = refreshInbox;
 
   async function refreshBoard() {
     try {
