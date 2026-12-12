@@ -6,6 +6,7 @@ const { buildBrief, headline } = require('./brief');
 const { Priorities } = require('./priorities');
 const { Inbox } = require('./inbox');
 const { makeChannels } = require('./channels');
+const { makeExternalPump } = require('./external');
 
 class Comms {
   constructor({ brainDir, env = process.env, guard, runstore, orchestrator, audit = () => {}, desktopSend = null, fetchImpl = fetch }) {
@@ -34,6 +35,7 @@ class Comms {
         return { denied: true, runId: run ? run.id : null };
       },
     });
+    this.externalPump = makeExternalPump({ brainDir, inbox: this.inbox, desktopSend, audit });
   }
 
   briefFor(run) {
@@ -114,6 +116,10 @@ class Comms {
   }
 
   state() {
+    try {
+      const pumped = this.externalPump.pump();
+      if (pumped && pumped.length) this.lastBrief = pumped[pumped.length - 1];
+    } catch { /* never let inbound drain break the board */ }
     return {
       pending: this.inbox.pending().map(i => ({
         id: i.id, kind: i.kind, runId: i.runId, tool: i.tool, effect: i.effect,
