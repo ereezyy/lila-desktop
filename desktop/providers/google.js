@@ -9,6 +9,7 @@
 // event is approval-gated. Neither is ever retried blindly — draft creation is
 // idempotent on (to, subject), event creation verifies by (summary, start).
 const path = require('path');
+const { createHash } = require('node:crypto');
 const { httpJson, readConnector, writeConnector, blocked, truncate } = require('./util');
 const { ToolError, STATUS } = require('../registry');
 
@@ -93,6 +94,70 @@ function makeGoogle({ env, brainDir }) {
       }
     }
     return '';
+  }
+
+  const gmail = 'https://gmail.googleapis.com/gmail/v1/users/me';
+  const messageId = /^<[^\s<>@]+@[^\s<>@]+>$/;
+  const mailbox = /^[^\s<>,;@]+@[^\s<>,;@]+$/;
+
+  function plainMailbox(value) {
+    const address = (value.match(/<([^<>]+)>$/) || [null, value])[1].trim();
+    return mailbox.test(address) ? address.toLowerCase() : '';
+  }
+
+  async function threadReply({ thread_id, to, subject, body }) {
+    if (!mailbox.test(to) || /[\r\n]/.test(to + subject)) {
+      throw new ToolError('draft_recipient', 'Use one confirmed email address for the reply.', { status: STATUS.NEEDS_INPUT });
+    }
+    const t = await api(gmail + '/threads/' + encodeURIComponent(thread_id) +
+      '?format=metadata&metadataHeaders=From&metadataHeaders=Reply-To&metadataHeaders=Subject&metadataHeaders=Message-ID&metadataHeaders=References');
+    const parent = (t.messages || []).filter(m => !(m.labelIds || []).some(l => l === 'DRAFT' || l === 'TRASH')).at(-1);
+    const parentId = header(parent || {}, 'Message-ID').trim();
+    const parentSubject = header(parent || {}, 'Subject');
+    const recipient = plainMailbox(header(parent || {}, 'Reply-To') || header(parent || {}, 'From'));
+    const normalizeSubject = (v) => v.replace(/^(?:re:\s*)+/i, '').trim();
+    if (t.id !== thread_id || !messageId.test(parentId) || !parentSubject || /[\r\n]/.test(parentSubject) ||
+        normalizeSubject(parentSubject) !== normalizeSubject(subject) || recipient !== to.toLowerCase()) {
+      throw new ToolError('draft_thread_unconfirmed', 'The latest message, recipient, or subject does not match. Recheck the thread before drafting.', { status: STATUS.NEEDS_INPUT });
+    }
+    const refs = header(parent, 'References').match(/<[^\s<>@]+@[^\s<>@]+>/g) || [];
+    const references = [...new Set([...refs.filter(id => id !== parentId).slice(-12), parentId])].join(' ');
+    const marker = createHash('sha256').update(JSON.stringify([thread_id, parentId, recipient, parentSubject, body])).digest('hex');
+    return { thread_id, parentId, parentSubject, references, recipient, marker, body };
+  }
+
+  async function readDraft(id) {
+    return api(gmail + '/drafts/' + encodeURIComponent(id) + '?format=full');
+  }
+
+  function matchingDraft(d, reply) {
+    const msg = d && d.message;
+    return Boolean(d && d.id && msg && msg.threadId === reply.thread_id &&
+      header(msg, 'X-Lila-Draft-Receipt') === reply.marker &&
+      header(msg, 'In-Reply-To') === reply.parentId &&
+      (header(msg, 'References').match(/<[^\s<>@]+@[^\s<>@]+>/g) || []).includes(reply.parentId) &&
+      plainMailbox(header(msg, 'To')) === reply.recipient &&
+      header(msg, 'Subject') === reply.parentSubject);
+  }
+
+  async function findThreadDraft(reply) {
+    let next = '';
+    for (let page = 0; page < 4; page++) {
+      const list = await api(gmail + '/drafts?maxResults=100' + (next ? '&pageToken=' + encodeURIComponent(next) : ''));
+      for (const d of list.drafts || []) {
+        if (d.message && d.message.threadId && d.message.threadId !== reply.thread_id) continue;
+        const full = await readDraft(d.id);
+        if (matchingDraft(full, reply)) return full;
+      }
+      next = list.nextPageToken;
+      if (!next) return null;
+    }
+    throw new ToolError('draft_check_incomplete', 'Could not finish checking existing drafts. No new draft was attempted.', { status: STATUS.BLOCKED });
+  }
+
+  function draftEvidence(d, reply) {
+    return { draft_id: d.id, thread_id: reply.thread_id, provider_readback: true,
+      url: 'https://mail.google.com/mail/u/0/#drafts/' + d.id, sent: false };
   }
 
   const tools = {
@@ -183,7 +248,14 @@ function makeGoogle({ env, brainDir }) {
         required: ['to', 'subject', 'body'],
         additionalProperties: false,
       },
-      verify: async ({ to, subject }) => {
+      verify: async ({ to, subject, body, thread_id }) => {
+        if (thread_id) {
+          const reply = await threadReply({ to, subject, body, thread_id });
+          const d = await findThreadDraft(reply);
+          // A negative scan is not definitive after an interrupted POST.
+          if (!d) throw new ToolError('draft_outcome_unknown', 'Gmail has not confirmed the draft. Check Gmail before retrying.', { status: STATUS.UNKNOWN });
+          return { exists: true, id: d.id, evidence: draftEvidence(d, reply) };
+        }
         const list = await api(`https://gmail.googleapis.com/gmail/v1/users/me/drafts?maxResults=10`);
         for (const d of list.drafts || []) {
           const full = await api(`https://gmail.googleapis.com/gmail/v1/users/me/drafts/${d.id}?format=metadata`);
@@ -196,6 +268,28 @@ function makeGoogle({ env, brainDir }) {
         return { exists: false };
       },
       run: async ({ to, subject, body, thread_id }) => {
+        if (/[\r\n]/.test(to + subject)) throw new ToolError('invalid_draft_headers', 'Draft recipient and subject must be single-line values.', { status: STATUS.NEEDS_INPUT });
+        if (thread_id) {
+          const reply = await threadReply({ to, subject, body, thread_id });
+          const seen = await findThreadDraft(reply);
+          if (seen) return { created: false, duplicate_prevented: true, ...draftEvidence(seen, reply) };
+          const mime = [
+            'To: ' + reply.recipient, 'Subject: ' + reply.parentSubject,
+            'In-Reply-To: ' + reply.parentId, 'References: ' + reply.references,
+            'X-Lila-Draft-Receipt: ' + reply.marker,
+            'Content-Type: text/plain; charset="UTF-8"', 'MIME-Version: 1.0', '', reply.body,
+          ].join('\r\n');
+          try {
+            const d = await api(gmail + '/drafts', { method: 'POST', body: JSON.stringify({
+              message: { raw: b64url(mime), threadId: reply.thread_id },
+            }) });
+            const full = d && d.id && await readDraft(d.id);
+            if (matchingDraft(full, reply)) return { created: true, ...draftEvidence(full, reply) };
+          } catch (_) {
+            // An interrupted POST or readback can leave an existing draft.
+          }
+          throw new ToolError('draft_outcome_unknown', 'Gmail did not confirm the draft in the expected thread. Do not retry blindly.', { status: STATUS.UNKNOWN });
+        }
         // idempotency: don't pile up duplicate drafts for the same reply
         try {
           const found = await tools.gmail_create_draft.verify({ to, subject });
@@ -211,7 +305,6 @@ function makeGoogle({ env, brainDir }) {
           body,
         ].join('\r\n');
         const payload = { message: { raw: b64url(mime) } };
-        if (thread_id) payload.message.threadId = thread_id;
         const d = await api('https://gmail.googleapis.com/gmail/v1/users/me/drafts', { method: 'POST', body: JSON.stringify(payload) });
         return {
           created: true,
@@ -247,12 +340,22 @@ function makeGoogle({ env, brainDir }) {
           method: 'POST',
           body: JSON.stringify({ timeMin: time_min, timeMax: time_max, items }),
         });
-        const cals = r.calendars || {};
+        const cals = (r && r.calendars) || {};
+        const busy = items.map(({ id }) => {
+          const entry = Object.hasOwn(cals, id) ? cals[id]
+            : id === 'primary' && acct && Object.hasOwn(cals, acct.email) ? cals[acct.email] : null;
+          if (!entry || !Array.isArray(entry.busy) || (entry.errors && entry.errors.length) ||
+              entry.busy.some(b => !b || !Number.isFinite(Date.parse(b.start)) ||
+                !Number.isFinite(Date.parse(b.end)) || Date.parse(b.start) >= Date.parse(b.end))) {
+            throw new ToolError('calendar_unavailable', 'Availability could not be verified for a requested calendar. Do not propose times.', { status: STATUS.BLOCKED });
+          }
+          return { calendar: id, busy: entry.busy.map(b => ({ start: b.start, end: b.end })) };
+        });
         return {
           account: acct && acct.email,
           calendar: 'primary',
           window: { time_min, time_max },
-          busy: Object.entries(cals).map(([id, v]) => ({ calendar: id, busy: (v.busy || []).map(b => ({ start: b.start, end: b.end })) })),
+          busy,
         };
       },
     },
@@ -289,7 +392,7 @@ function makeGoogle({ env, brainDir }) {
           for (let h = start_hour || 9; h <= (end_hour || 18) - 1 && slots.length < want; h++) {
             const s = new Date(day); s.setHours(h, 0, 0, 0);
             const e = new Date(s.getTime() + dur * 60000);
-            if (s.getTime() < now.getTime() + 30 * 60000) continue;
+            if (s.getTime() < now.getTime() + 30 * 60000 || e > horizon) continue;
             const clash = busy.some(([bs, be]) => s < be && e > bs);
             if (!clash) slots.push({ start: s.toISOString(), end: e.toISOString(), label: s.toLocaleString() });
           }

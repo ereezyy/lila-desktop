@@ -424,9 +424,9 @@ function makeOrchestrator(deps) {
       } catch (_) { /* fall through to the deterministic summary */ }
     }
 
-    runstore.finish(run, { status: stopped ? 'interrupted' : (summary.failed.length ? 'partial' : 'done'), spoken: finalText || summary.spoken, summary });
+    runstore.finish(run, { status: stopped ? 'interrupted' : (summary.failed.length ? 'partial' : 'done'), spoken: finalText || 'Done.', summary });
     emit({ type: 'run_done', runId: run.id, status: run.status, summary });
-    return { kind: 'task', run, routed, spoken: finalText || summary.spoken, summary };
+    return { kind: 'task', run, routed, spoken: finalText || 'Done.', summary };
   }
 
   function interruptResult(run) {

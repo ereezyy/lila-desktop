@@ -19,6 +19,7 @@ module.exports = {
   send_sms:        { risk: 'dangerous',   cost: 0.0075, provider: 'cloud', effect: 'send an SMS (Twilio)', requiresApproval: true },
   send_telegram:   { risk: 'dangerous',   cost: 0,      provider: 'cloud', effect: 'send a Telegram message', requiresApproval: true },
   dispatch:        { risk: 'dangerous',   cost: 0,      provider: 'cloud', effect: 'POST JSON to an external agent/workflow', requiresApproval: true },
+  shell_read:      { risk: 'read',        cost: 0,      provider: 'none',  effect: 'run a read-only inspection command' },
   run_command:     { risk: 'dangerous',   cost: 0,      provider: 'none',  effect: 'run a shell command', requiresApproval: true },
   // Phase 2 — editable memory + tasks
   edit_memory:     { risk: 'draft',   cost: 0, provider: 'local', effect: 'edit a memory' },

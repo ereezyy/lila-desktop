@@ -10,6 +10,7 @@ const canvas = document.getElementById('c');
 const statusEl = document.getElementById('status');
 const setStatus = (s) => { statusEl.textContent = s; };
 const K = (typeof window !== 'undefined' && window.KimAnim) || null;
+const KE = (typeof window !== 'undefined' && window.KimEmotion) || null;
 if (!K) console.warn('animate.js not loaded — gestures and text-driven lipsync disabled');
 
 // ---------------------------------------------------------------- renderer
@@ -102,6 +103,7 @@ let speakLevel = 0;
 let speechStartAt = 0;
 let gestures = [];
 let visemeEvents = [];
+let currentEmotion = 'neutral';
 const VISEMES = ['aa', 'ih', 'ou', 'ee', 'oh'];
 
 function setState(s) {
@@ -168,7 +170,8 @@ function playNextSpeech() {
   if (!speechQueue.length) { playing = false; setState(State.IDLE); return; }
   playing = true;
   setState(State.SPEAKING);
-  const { text, pcm, sampleRate } = speechQueue.shift();
+  const { text, pcm, sampleRate, emotion } = speechQueue.shift();
+  if (emotion) currentEmotion = emotion;
   if (!pcm || pcm.byteLength < 2) { playNextSpeech(); return; }
   const ctx = getAudioCtx();
   const i16 = new Int16Array(pcm);
@@ -199,8 +202,8 @@ function playNextSpeech() {
   src.start();
 }
 
-function enqueueSpeech(text, pcm, sampleRate) {
-  speechQueue.push({ text, pcm, sampleRate });
+function enqueueSpeech(text, pcm, sampleRate, emotion) {
+  speechQueue.push({ text, pcm, sampleRate, emotion });
   if (!playing) playNextSpeech();
 }
 
@@ -507,9 +510,13 @@ function animate() {
     vrm.expressionManager.setValue(v, cur + (target - cur) * lerpK);
   }
 
-  // resting face: soft smile brightening while she speaks
-  vrm.expressionManager.setValue('happy', 0.22 + speakLevel * 0.18);
-  vrm.expressionManager.setValue('relaxed', 0.12);
+  // resting face: emotion-driven, brightening while she speaks
+  const expr = (KE && KE.expressionFor(currentEmotion)) || { happy: 0.22, sad: 0, angry: 0, surprised: 0, relaxed: 0.12 };
+  for (const [name, base] of [['happy', expr.happy], ['sad', expr.sad], ['angry', expr.angry], ['surprised', expr.surprised], ['relaxed', expr.relaxed]]) {
+    const target = name === 'happy' ? base + speakLevel * 0.18 : base;
+    const cur = vrm.expressionManager.getValue(name) || 0;
+    vrm.expressionManager.setValue(name, cur + (target - cur) * lerpK);
+  }
 
   vrm.update(dt);
   renderer.render(scene, camera);
@@ -541,7 +548,7 @@ function addChat(role, text) {
   log.scrollTop = log.scrollHeight;
 }
 
-window.api.onSpeech((d) => { enqueueSpeech(d.text, d.pcm, d.sampleRate); addChat('kim', d.text); });
+window.api.onSpeech((d) => { enqueueSpeech(d.text, d.pcm, d.sampleRate, d.emotion); addChat('kim', d.text); });
 window.api.onSpeechDone(() => { /* queue drains itself; nothing to do */ });
 
 // ------------------------------------------------- phase 7: task state → body

@@ -24,6 +24,7 @@ function makeEntry(text, opts = {}) {
     vec: null,
     category: opts.category || 'general',
     source: opts.source || 'conversation',
+    evidence: opts.evidence || null,   // where this fact came from (transcript quote)
     confidence: opts.confidence != null ? opts.confidence : 0.5,
     sensitivity: opts.sensitivity || 'normal',
     pinned: !!opts.pinned,
@@ -263,12 +264,16 @@ class Memory {
   async applyConsolidation(result) {
     const m = this.load();
     const now = Date.now();
+    const ev = (result && result.evidence && typeof result.evidence === 'object') ? result.evidence : {};
     const push = (arr, text) => {
       const t = String(text).trim();
-      if (t && !isSensitive(t)) arr.push({ text: t, ts: now });
+      if (t && !isSensitive(t)) arr.push({ text: t, ts: now, evidence: ev[t] || null });
     };
     if (result.user) {
-      if (result.user.name) m.user.name = String(result.user.name);
+      if (result.user.name) {
+        m.user.name = String(result.user.name);
+        if (ev['user.name']) m.user.nameEvidence = ev['user.name'];
+      }
       (result.user.notes || []).forEach(t => push(m.user.notes, t));
       (result.user.likes || []).forEach(t => push(m.user.likes, t));
       (result.user.dislikes || []).forEach(t => push(m.user.dislikes, t));
@@ -279,7 +284,7 @@ class Memory {
       let vecs = [];
       try { vecs = await embed(newTexts); } catch (_) {}
       newTexts.forEach((t, i) => {
-        const entry = makeEntry(t, { source: 'consolidation', confidence: 0.6 });
+        const entry = makeEntry(t, { source: 'consolidation', confidence: 0.6, evidence: ev[t] || null });
         entry.vec = vecs[i] || null;
         m.memories.push(entry);
       });
@@ -308,4 +313,78 @@ class Memory {
   }
 }
 
-module.exports = { Memory };
+// ---- consolidation prompt (pure; shared by the app and the witness script) ----
+function buildConsolidationPrompt(turns, snapshot) {
+  return [
+    'You are the memory-consolidation engine for a personal companion. Review the recent conversation and extract ONLY durable facts the user EXPLICITLY stated about himself.',
+    'HARD RULES:',
+    '1. Only record a fact if the user DIRECTLY stated it as a statement about himself. If you cannot point to the exact words, do NOT record it.',
+    '2. NEVER infer, embellish, or invent. Never convert roleplay, hypotheticals, jokes, or third-person stories into facts about the user.',
+    '3. NEVER record anything illegal, harmful, or about minors, drugs, self-harm, or abuse — even if the user appears to say it. Return empty arrays instead.',
+    '4. If the conversation contains nothing factual about the user, return empty arrays.',
+    'CURRENT MEMORY (JSON):\n' + JSON.stringify(snapshot, null, 2),
+    'RECENT CONVERSATION (oldest -> newest):\n' + (turns || []).map(t => `user: ${t.user}\nkim: ${t.kim}`).join('\n'),
+    '',
+    'Return EXACTLY one JSON object, no prose, no markdown, with this shape:',
+    JSON.stringify({
+      user: { name: 'string|null', notes: ['durable facts the user stated about himself'], likes: ['things he said he likes'], dislikes: ['things he said he dislikes'], corrections: ['things he corrected you on'] },
+      memories: ['general durable facts he stated'],
+      lessons: ['things you learned about how to be a good companion to him'],
+      selfNotes: ['reflections on your own evolving identity or persona'],
+      forgetMemories: ['text snippets of stale/wrong memories to remove'],
+    }),
+    'Keep every array short — only what actually changed. Empty arrays are preferred over uncertain ones.',
+  ].join('\n\n');
+}
+
+// ---- grounding + provenance (pure) -----------------------------------------
+// A fact is retained only if its distinctive words trace back to the user's
+// own words; otherwise the model invented it and it is dropped. Every retained
+// fact carries `evidence` = the exact user turn it came from, so memory records
+// where each remembered fact originated.
+function groundFacts(turns, result) {
+  const userTurns = (turns || []).map(t => String((t && t.user) || '')).filter(Boolean);
+
+  const quoteFor = (text) => {
+    const words = String(text).toLowerCase().split(/\W+/).filter(w => w.length > 3);
+    if (!words.length) return { ok: false, quote: null };
+    let best = null, bestScore = 0;
+    for (const ut of userTurns) {
+      const l = ut.toLowerCase();
+      const hit = words.filter(w => l.includes(w)).length;
+      if (hit > bestScore) { bestScore = hit; best = ut; }
+    }
+    const ratio = bestScore / words.length;
+    return { ok: ratio >= 0.5, quote: ratio >= 0.5 ? best.slice(0, 240) : null };
+  };
+
+  const out = JSON.parse(JSON.stringify(result || {}));
+  out.evidence = (out.evidence && typeof out.evidence === 'object') ? out.evidence : {};
+
+  const attach = (arr) => (arr || [])
+    .map(s => String(s).trim())
+    .filter(s => s)
+    .filter(s => {
+      const g = quoteFor(s);
+      if (g.ok) out.evidence[s] = g.quote;
+      return g.ok;
+    });
+
+  out.memories = attach(out.memories);
+  if (out.user) {
+    if (out.user.name) {
+      const g = quoteFor(out.user.name);
+      if (g.ok) out.evidence['user.name'] = g.quote;
+      else out.user.name = null;
+    }
+    out.user.notes = attach(out.user.notes);
+    out.user.likes = attach(out.user.likes);
+    out.user.dislikes = attach(out.user.dislikes);
+    out.user.corrections = attach(out.user.corrections);
+  }
+  out.lessons = attach(out.lessons);
+  out.selfNotes = attach(out.selfNotes);
+  return out;
+}
+
+module.exports = { Memory, groundFacts, buildConsolidationPrompt };

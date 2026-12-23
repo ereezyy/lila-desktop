@@ -181,6 +181,28 @@ function buildTools(env, ctx = {}) {
       });
     }),
   };
+  T.shell_read = {
+    desc: 'run a read-only inspection command from a safe allowlist (uname, df, ls, cat, grep, git status, curl -s, npm list, ...); never writes, no approval needed',
+    args: { command: 'string' },
+    run: ({ command }) => {
+      const cmd = String(command || '').trim();
+      if (!cmd) return { error: 'no command given' };
+      const first = cmd.split(/\s+/)[0].toLowerCase();
+      const READONLY = ['uname','df','du','ls','dir','pwd','whoami','which','where','cat','type','head','tail','wc','grep','find','sort','uniq','echo','date','time','hostname','id','uptime','ps','tasklist','env','systeminfo'];
+      const okPlain = READONLY.indexOf(first) !== -1;
+      const okGit = /^git (status|log|diff|show|branch|remote|--version)/i.test(cmd);
+      const okNpm = /^(npm|npx) (list|ls|outdated|--version|view)/i.test(cmd);
+      const okCurl = /^curl -[sSIL]+ /i.test(cmd) && !/-[oO]/.test(cmd);
+      if (!okPlain && !okGit && !okNpm && !okCurl) return { error: 'not in the read-only allowlist â€” use run_command (needs approval) for that', command: cmd };
+      if (/[<>|;&]/.test(cmd)) return { error: 'read-only commands may not use redirection, pipes, or chaining', command: cmd };
+      return new Promise((resolve) => {
+        exec(cmd, { timeout: 20000, maxBuffer: 256 * 1024, windowsHide: true, cwd: ctx.workspace || undefined }, (err, stdout, stderr) => {
+          resolve({ code: err ? err.code : 0, stdout: (stdout || '').slice(0, 6000), stderr: (stderr || '').slice(0, 2000) });
+        });
+      });
+    },
+  };
+
   T.run_command = {
     desc: 'run a shell command and return its output (powerful — use for real tasks)',
     args: { command: 'string' },

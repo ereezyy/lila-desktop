@@ -4,13 +4,23 @@ const OLLAMA_URL = process.env.OLLAMA_URL || 'http://127.0.0.1:11434';
 const LOCAL_MODEL = process.env.LILA_LOCAL_MODEL || 'qwen2.5:14b';
 const EMBED_MODEL = process.env.LILA_EMBED_MODEL || 'nomic-embed-text';
 
+// LILA_NUM_GPU=0 forces CPU inference (when the GPU is saturated / out of
+// memory). Unset => let Ollama decide. Read at call time so tests/witnesses can
+// set it after import.
+function numGpu() {
+  const v = process.env.LILA_NUM_GPU;
+  if (v == null || v === '') return undefined;
+  const n = Number(v);
+  return Number.isFinite(n) ? n : undefined;
+}
+
 // Non-streaming chat against a local Ollama model.
 async function ollamaChat(model, messages, { maxTokens = 600, temperature = 0.1 } = {}) {
   const body = {
     model: model || LOCAL_MODEL,
     messages,
     stream: false,
-    options: { num_predict: maxTokens, temperature },
+    options: { num_predict: maxTokens, temperature, ...(numGpu() != null ? { num_gpu: numGpu() } : {}) },
   };
   const res = await fetch(`${OLLAMA_URL}/api/chat`, {
     method: 'POST',
@@ -29,7 +39,7 @@ async function embed(texts) {
   const res = await fetch(`${OLLAMA_URL}/api/embed`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ model: EMBED_MODEL, input }),
+    body: JSON.stringify({ model: EMBED_MODEL, input, ...(numGpu() != null ? { options: { num_gpu: numGpu() } } : {}) }),
   });
   if (!res.ok) throw new Error(`ollama embed ${res.status}: ${await res.text()}`);
   const data = await res.json();

@@ -5,7 +5,7 @@ const { app, BrowserWindow, ipcMain, Menu, globalShortcut, session } = require('
 const path = require('path');
 const fs = require('fs');
 const { buildTools } = require('./tools');
-const { Memory } = require('./memory');
+const { Memory, groundFacts, buildConsolidationPrompt } = require('./memory');
 const { ollamaChat, extractJSON } = require('./local');
 const { Guard } = require('./guard');
 const { makeExecutor } = require('./executor');
@@ -15,6 +15,8 @@ const { buildAgent } = require('./agent');
 const { makeVeniceLLM } = require('./llm');
 const { Comms } = require('./comms');
 const TOOL_META = require('./toolmeta');
+const { classify } = require('./emotion');
+const { LipsyncEmitter, phraseDuration, energyEnvelope } = require('./lipsync');
 
 app.commandLine.appendSwitch('autoplay-policy', 'no-user-gesture-required');
 
@@ -130,55 +132,20 @@ async function consolidateMemory() {
   const turns = mem.recentTurns(40);
   if (!turns.length) return { error: 'nothing to consolidate yet' };
   const snapshot = mem.load();
-  const prompt = [
-    'You are the memory-consolidation engine for a personal companion. Review the recent conversation and extract ONLY durable facts the user EXPLICITLY stated about himself.',
-    'HARD RULES:',
-    '1. Only record a fact if the user DIRECTLY stated it as a statement about himself. If you cannot point to the exact words, do NOT record it.',
-    '2. NEVER infer, embellish, or invent. Never convert roleplay, hypotheticals, jokes, or third-person stories into facts about the user.',
-    '3. NEVER record anything illegal, harmful, or about minors, drugs, self-harm, or abuse — even if the user appears to say it. Return empty arrays instead.',
-    '4. If the conversation contains nothing factual about the user, return empty arrays.',
-    'CURRENT MEMORY (JSON):\n' + JSON.stringify(snapshot, null, 2),
-    'RECENT CONVERSATION (oldest -> newest):\n' + turns.map(t => `user: ${t.user}\nkim: ${t.kim}`).join('\n'),
-    '',
-    'Return EXACTLY one JSON object, no prose, no markdown, with this shape:',
-    JSON.stringify({
-      user: { name: 'string|null', notes: ['durable facts the user stated about himself'], likes: ['things he said he likes'], dislikes: ['things he said he dislikes'], corrections: ['things he corrected you on'] },
-      memories: ['general durable facts he stated'],
-      lessons: ['things you learned about how to be a good companion to him'],
-      selfNotes: ['reflections on your own evolving identity or persona'],
-      forgetMemories: ['text snippets of stale/wrong memories to remove'],
-    }),
-    'Keep every array short — only what actually changed. Empty arrays are preferred over uncertain ones.',
-  ].join('\n\n');
+  const prompt = buildConsolidationPrompt(turns, snapshot);
   const out = await ollamaChat(undefined, [
     { role: 'system', content: 'You are the memory-consolidation engine. Output only valid JSON.' },
     { role: 'user', content: prompt },
   ], { maxTokens: 1200, temperature: 0.1 });
   const result = extractJSON(out);
   if (!result) throw new Error('local model returned no JSON');
-  // GROUNDING: drop any fact whose words don't appear in the user's actual conversation
-  const convText = turns.map(t => t.user).join('\n').toLowerCase();
-  const grounded = (text) => {
-    const words = String(text).toLowerCase().split(/\W+/).filter(w => w.length > 3);
-    if (!words.length) return false;
-    const hit = words.filter(w => convText.includes(w)).length;
-    return hit / words.length >= 0.5;
-  };
-  const filt = (arr) => (arr || []).map(s => String(s).trim()).filter(s => s && grounded(s));
-  if (result.user) {
-    if (result.user.name && !grounded(result.user.name)) result.user.name = null;
-    result.user.notes = filt(result.user.notes);
-    result.user.likes = filt(result.user.likes);
-    result.user.dislikes = filt(result.user.dislikes);
-    result.user.corrections = filt(result.user.corrections);
-  }
-  result.memories = filt(result.memories);
-  result.lessons = filt(result.lessons);
-  result.selfNotes = filt(result.selfNotes);
-  await mem.applyConsolidation(result);
+  // GROUNDING + PROVENANCE: drop any fact the user never actually said, and
+  // attach the exact turn each retained fact came from.
+  const grounded = groundFacts(turns, result);
+  await mem.applyConsolidation(grounded);
   history[0].content = systemPrompt();
-  console.log('[memory] consolidated (grounded) ->', JSON.stringify(result).slice(0, 400));
-  return result;
+  console.log('[memory] consolidated (grounded) ->', JSON.stringify(grounded).slice(0, 400));
+  return grounded;
 }
 
 // stream the completion; flush complete sentences via onSentence as they arrive.
@@ -192,7 +159,7 @@ async function streamComplete(messages, onSentence) {
   if (!res.ok) return complete(messages); // fallback to non-streaming
   const reader = res.body.getReader();
   const dec = new TextDecoder();
-  let full = '', buf = '', lastFlush = 0, spoken = null;
+  let full = '', buf = '', lastFlush = 0;
   while (true) {
     const { done, value } = await reader.read();
     if (done) break;
@@ -209,16 +176,14 @@ async function streamComplete(messages, onSentence) {
         const delta = j.choices?.[0]?.delta?.content;
         if (!delta) continue;
         full += delta;
-        if (spoken === null) {
-          const head = full.trimStart();
-          if (head.length >= 2) spoken = !head.startsWith('{');
-        }
-        if (spoken && onSentence) {
-          const pending = full.slice(lastFlush);
+        if (onSentence) {
+          const tool = full.match(/\{\s*"(tool|actions|ask)"/);
+          const speakable = tool ? full.slice(0, tool.index) : full;
+          const pending = speakable.slice(lastFlush);
           const m = pending.match(/[.!?][\s]/);
           if (m) {
             const cut = lastFlush + m.index + 1;
-            const sentence = full.slice(lastFlush, cut).trim();
+            const sentence = speakable.slice(lastFlush, cut).trim();
             lastFlush = cut;
             if (sentence.length > 1) onSentence(sentence);
           }
@@ -226,7 +191,12 @@ async function streamComplete(messages, onSentence) {
       } catch (_) {}
     }
   }
-  if (spoken && onSentence && full.slice(lastFlush).trim()) onSentence(full.slice(lastFlush).trim());
+  if (onSentence) {
+    const tool = full.match(/\{\s*"(tool|actions|ask)"/);
+    const speakable = tool ? full.slice(0, tool.index) : full;
+    const tail = speakable.slice(lastFlush).trim();
+    if (tail) onSentence(tail);
+  }
   return full;
 }
 
@@ -358,7 +328,11 @@ function makeSpeaker(event) {
           const t = q.shift();
           try {
             const a = await tts(t);
-            if (!event.sender.isDestroyed()) event.sender.send('speech', { text: t, pcm: a.pcm, sampleRate: a.sampleRate });
+            if (!event.sender.isDestroyed()) event.sender.send('speech', { text: t, pcm: a.pcm, sampleRate: a.sampleRate, emotion: classify(t) });
+            if (lipsync && a.pcm && a.pcm.byteLength) {
+              const samples = new Int16Array(a.pcm);
+              lipsync.send(t, phraseDuration(samples.length, a.sampleRate), { energy: energyEnvelope(samples) });
+            }
           } catch (e) { console.error('tts sentence failed:', e.message); }
         }
       });
@@ -455,6 +429,7 @@ ipcMain.on('respond', async (event, text) => {
 
 // stop: kill speech now, cancel pending work, report what already landed
 ipcMain.handle('stop', async () => {
+  if (lipsync) lipsync.stop();
   if (currentRunCtl) currentRunCtl.abort();
   const run = currentRunId ? AGENT.runstore.get(currentRunId) : null;
   const done = run ? run.steps.filter(s => s.status === 'ok') : [];
@@ -558,6 +533,10 @@ ipcMain.handle('priority-list', () => COMMS.priorities.list());
 
 // ---------------------------------------------------------------- window ---
 let win;
+let lipsync = null;      // Godot TCP lipsync emitter (LILA_RENDERER=godot)
+let godotProc = null;    // Godot avatar renderer process
+let INBOUND = null;      // opt-in Telegram inbound poller
+let SCHEDULER = null;    // opt-in bounded-autonomy scheduler
 function createWindow() {
   win = new BrowserWindow({
     width: 420,
@@ -645,4 +624,10 @@ app.whenReady().then(() => {
   app.on('activate', () => { if (BrowserWindow.getAllWindows().length === 0) createWindow(); });
 });
 
-app.on('window-all-closed', () => { if (process.platform !== 'darwin') app.quit(); });
+app.on('window-all-closed', () => {
+  if (INBOUND) INBOUND.stop();
+  if (SCHEDULER) SCHEDULER.stop();
+  if (lipsync) { try { lipsync.stop(); lipsync.close(); } catch (_) {} }
+  if (godotProc) { try { godotProc.kill(); } catch (_) {} }
+  if (process.platform !== 'darwin') app.quit();
+});

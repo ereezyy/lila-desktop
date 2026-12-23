@@ -3,7 +3,7 @@ const fs = require('fs');
 const path = require('path');
 const os = require('os');
 const assert = require('assert');
-const { Memory } = require('../memory');
+const { Memory, groundFacts } = require('../memory');
 const { TaskQueue } = require('../tasks');
 
 let passed = 0, failed = 0;
@@ -87,6 +87,45 @@ test('task queue: add/list/complete', () => {
   assert.strictEqual(q.list().length, 1);
   q.complete(t.id);
   assert.strictEqual(q.list()[0].status, 'done');
+});
+
+test('groundFacts: invented facts dropped, grounded facts carry evidence quote', () => {
+  const turns = [
+    { user: 'My name is Eddy. I like black coffee and I hate standup meetings.' },
+    { user: 'I run an HVAC company called Nightline.' },
+  ];
+  const result = {
+    user: { name: 'Eddy', notes: ['Eddy likes black coffee'], likes: ['black coffee'], dislikes: ['standup meetings'] },
+    memories: ['Eddy runs an HVAC company called Nightline'],
+    lessons: [],
+    selfNotes: [],
+  };
+  const g = groundFacts(turns, result);
+  assert.strictEqual(g.user.name, 'Eddy');
+  assert.ok(g.evidence['user.name'] && /My name is Eddy/.test(g.evidence['user.name']), 'name evidence missing');
+  assert.strictEqual(g.memories.length, 1, 'grounded memory dropped');
+  assert.ok(g.evidence[g.memories[0]] && /Nightline/.test(g.evidence[g.memories[0]]), 'memory evidence missing');
+  assert.ok(g.evidence['Eddy likes black coffee'], 'note evidence missing');
+
+  const bad = groundFacts(turns, { user: {}, memories: ['Eddy is a professional skydiver'], lessons: [], selfNotes: [] });
+  assert.strictEqual(bad.memories.length, 0, 'invented fact not dropped');
+
+  const badName = groundFacts(turns, { user: { name: 'Zorp' }, memories: [], lessons: [], selfNotes: [] });
+  assert.strictEqual(badName.user.name, null, 'invented name not dropped');
+});
+
+test('applyConsolidation stores provenance evidence', async () => {
+  const m = new Memory(tmp());
+  const turns = [{ user: 'My name is Eddy. I like black coffee.' }];
+  const result = { user: { name: 'Eddy' }, memories: ['Eddy likes black coffee'], lessons: [], selfNotes: [] };
+  const g = groundFacts(turns, result);
+  await m.applyConsolidation(g);
+  const e = m.load().memories.find(x => x.text === 'Eddy likes black coffee');
+  assert.ok(e, 'memory not stored');
+  assert.strictEqual(e.source, 'consolidation');
+  assert.ok(e.evidence && /black coffee/.test(e.evidence), 'provenance quote missing: ' + JSON.stringify(e.evidence));
+  assert.strictEqual(m.load().user.name, 'Eddy');
+  assert.ok(m.load().user.nameEvidence && /My name is Eddy/.test(m.load().user.nameEvidence), 'name provenance missing');
 });
 
 (async () => {
