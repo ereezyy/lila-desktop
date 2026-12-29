@@ -1,0 +1,100 @@
+{
+  "turns_requested": 10,
+  "turns_passed": 8,
+  "turns_failed": 2,
+  "avg_turn_s": 21.21,
+  "leaked_conversation_leases": 0,
+  "results": [
+    {
+      "turn": 1,
+      "gen_completed": false,
+      "speech_completed": false,
+      "lease_released": true,
+      "elapsed_s": 90.44,
+      "gen_events": 0,
+      "speech_events": 0
+    },
+    {
+      "turn": 2,
+      "gen_completed": true,
+      "speech_completed": true,
+      "lease_released": true,
+      "elapsed_s": 20.59,
+      "gen_events": 1,
+      "speech_events": 1
+    },
+    {
+      "turn": 3,
+      "gen_completed": false,
+      "speech_completed": false,
+      "lease_released": true,
+      "elapsed_s": 90.11,
+      "gen_events": 0,
+      "speech_events": 0
+    },
+    {
+      "turn": 4,
+      "gen_completed": true,
+      "speech_completed": true,
+      "lease_released": true,
+      "elapsed_s": 1.11,
+      "gen_events": 1,
+      "speech_events": 1
+    },
+    {
+      "turn": 5,
+      "gen_completed": true,
+      "speech_completed": true,
+      "lease_released": true,
+      "elapsed_s": 1.31,
+      "gen_events": 1,
+      "speech_events": 1
+    },
+    {
+      "turn": 6,
+      "gen_completed": true,
+      "speech_completed": true,
+      "lease_released": true,
+      "elapsed_s": 1.95,
+      "gen_events": 1,
+      "speech_events": 1
+    },
+    {
+      "turn": 7,
+      "gen_completed": true,
+      "speech_completed": true,
+      "lease_released": true,
+      "elapsed_s": 1.34,
+      "gen_events": 1,
+      "speech_events": 1
+    },
+    {
+      "turn": 8,
+      "gen_completed": true,
+      "speech_completed": true,
+      "lease_released": true,
+      "elapsed_s": 1.22,
+      "gen_events": 1,
+      "speech_events": 1
+    },
+    {
+      "turn": 9,
+      "gen_completed": true,
+      "speech_completed": true,
+      "lease_released": true,
+      "elapsed_s": 2.14,
+      "gen_events": 1,
+      "speech_events": 1
+    },
+    {
+      "turn": 10,
+      "gen_completed": true,
+      "speech_completed": true,
+      "lease_released": true,
+      "elapsed_s": 1.89,
+      "gen_events": 1,
+      "speech_events": 1
+    }
+  ],
+  "verdict": "FAIL"
+}

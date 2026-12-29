@@ -1,0 +1,267 @@
+[
+  {
+    "test": "cold_load_4K",
+    "seconds": 14.92,
+    "vram": {
+      "used_mb": 22152,
+      "total_mb": 24576,
+      "free_mb": 2423
+    },
+    "ram": {
+      "used_mb": 12912,
+      "avail_mb": 2925,
+      "percent": 81.5
+    }
+  },
+  {
+    "test": "ctx_2048_native",
+    "think": false,
+    "ttft_s": 15.808,
+    "total_s": 15.887,
+    "tokens_est": 7,
+    "tps": 88.4,
+    "vram_before": {
+      "used_mb": 22152,
+      "total_mb": 24576,
+      "free_mb": 2423
+    },
+    "vram_after": {
+      "used_mb": 21798,
+      "total_mb": 24576,
+      "free_mb": 2777
+    },
+    "ram_before": {
+      "used_mb": 12912,
+      "avail_mb": 2926,
+      "percent": 81.5
+    },
+    "ram_after": {
+      "used_mb": 12996,
+      "avail_mb": 2841,
+      "percent": 82.1
+    }
+  },
+  {
+    "test": "ctx_4096_native",
+    "think": false,
+    "ttft_s": 15.485,
+    "total_s": 15.564,
+    "tokens_est": 7,
+    "tps": 89.0,
+    "vram_before": {
+      "used_mb": 21799,
+      "total_mb": 24576,
+      "free_mb": 2776
+    },
+    "vram_after": {
+      "used_mb": 21947,
+      "total_mb": 24576,
+      "free_mb": 2628
+    },
+    "ram_before": {
+      "used_mb": 12758,
+      "avail_mb": 3079,
+      "percent": 80.6
+    },
+    "ram_after": {
+      "used_mb": 12960,
+      "avail_mb": 2878,
+      "percent": 81.8
+    }
+  },
+  {
+    "test": "ctx_8192_native",
+    "think": false,
+    "ttft_s": 15.972,
+    "total_s": 16.055,
+    "tokens_est": 7,
+    "tps": 84.5,
+    "vram_before": {
+      "used_mb": 21943,
+      "total_mb": 24576,
+      "free_mb": 2632
+    },
+    "vram_after": {
+      "used_mb": 22072,
+      "total_mb": 24576,
+      "free_mb": 2503
+    },
+    "ram_before": {
+      "used_mb": 12742,
+      "avail_mb": 3095,
+      "percent": 80.5
+    },
+    "ram_after": {
+      "used_mb": 12629,
+      "avail_mb": 3208,
+      "percent": 79.7
+    }
+  },
+  {
+    "test": "ctx_16384_native",
+    "think": false,
+    "ttft_s": 15.956,
+    "total_s": 16.04,
+    "tokens_est": 7,
+    "tps": 83.4,
+    "vram_before": {
+      "used_mb": 22106,
+      "total_mb": 24576,
+      "free_mb": 2469
+    },
+    "vram_after": {
+      "used_mb": 22558,
+      "total_mb": 24576,
+      "free_mb": 2017
+    },
+    "ram_before": {
+      "used_mb": 12592,
+      "avail_mb": 3245,
+      "percent": 79.5
+    },
+    "ram_after": {
+      "used_mb": 12843,
+      "avail_mb": 2994,
+      "percent": 81.1
+    }
+  },
+  {
+    "test": "thinking_False",
+    "ttft_s": 15.74,
+    "total_s": 16.157,
+    "tokens_est": 79,
+    "tps": 189.4,
+    "vram_before": {
+      "used_mb": 22568,
+      "total_mb": 24576,
+      "free_mb": 2007
+    },
+    "vram_after": {
+      "used_mb": 21890,
+      "total_mb": 24576,
+      "free_mb": 2685
+    },
+    "ram_before": {
+      "used_mb": 12674,
+      "avail_mb": 3164,
+      "percent": 80.0
+    },
+    "ram_after": {
+      "used_mb": 12345,
+      "avail_mb": 3492,
+      "percent": 78.0
+    }
+  },
+  {
+    "test": "thinking_True",
+    "ttft_s": 0.145,
+    "total_s": 0.524,
+    "tokens_est": 78,
+    "tps": 205.7,
+    "vram_before": {
+      "used_mb": 21890,
+      "total_mb": 24576,
+      "free_mb": 2685
+    },
+    "vram_after": {
+      "used_mb": 21889,
+      "total_mb": 24576,
+      "free_mb": 2686
+    },
+    "ram_before": {
+      "used_mb": 12345,
+      "avail_mb": 3492,
+      "percent": 78.0
+    },
+    "ram_after": {
+      "used_mb": 12344,
+      "avail_mb": 3493,
+      "percent": 77.9
+    }
+  },
+  {
+    "test": "api_native",
+    "ttft_s": 0.18,
+    "total_s": 0.227,
+    "tokens_est": 7,
+    "tps": 149.5,
+    "vram_before": {
+      "used_mb": 21889,
+      "total_mb": 24576,
+      "free_mb": 2686
+    },
+    "vram_after": {
+      "used_mb": 21889,
+      "total_mb": 24576,
+      "free_mb": 2686
+    },
+    "ram_before": {
+      "used_mb": 12344,
+      "avail_mb": 3493,
+      "percent": 77.9
+    },
+    "ram_after": {
+      "used_mb": 12344,
+      "avail_mb": 3493,
+      "percent": 77.9
+    }
+  },
+  {
+    "test": "api_openai",
+    "ttft_s": 15.616,
+    "total_s": 15.691,
+    "tokens_est": 8,
+    "tps": 106.7,
+    "vram_before": {
+      "used_mb": 21889,
+      "total_mb": 24576,
+      "free_mb": 2686
+    },
+    "vram_after": {
+      "used_mb": 23401,
+      "total_mb": 24576,
+      "free_mb": 1174
+    },
+    "ram_before": {
+      "used_mb": 12344,
+      "avail_mb": 3493,
+      "percent": 77.9
+    },
+    "ram_after": {
+      "used_mb": 12462,
+      "avail_mb": 3375,
+      "percent": 78.7
+    }
+  },
+  {
+    "test": "cancel_latency",
+    "seconds": 0.503
+  },
+  {
+    "test": "small_4K",
+    "ttft_s": 3.03,
+    "total_s": 3.09,
+    "tokens_est": 9,
+    "tps": 149.8,
+    "vram_before": {
+      "used_mb": 23401,
+      "total_mb": 24576,
+      "free_mb": 1174
+    },
+    "vram_after": {
+      "used_mb": 24217,
+      "total_mb": 24576,
+      "free_mb": 358
+    },
+    "ram_before": {
+      "used_mb": 12429,
+      "avail_mb": 3408,
+      "percent": 78.5
+    },
+    "ram_after": {
+      "used_mb": 13878,
+      "avail_mb": 1959,
+      "percent": 87.6
+    }
+  }
+]

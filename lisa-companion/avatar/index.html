@@ -1,0 +1,24 @@
+<!doctype html>
+<html>
+<head>
+  <meta charset="utf-8" />
+  <title>LISA</title>
+  <style>
+    html, body { margin: 0; height: 100%; background: transparent; overflow: hidden; }
+    canvas { display: block; }
+    #status {
+      position: fixed; left: 8px; bottom: 6px;
+      color: rgba(255,255,255,.55); font: 11px system-ui;
+      pointer-events: none;
+    }
+  </style>
+</head>
+<body>
+  <canvas id="c"></canvas>
+  <div id="status">LISA · loading…</div>
+  <script src="animate.js"></script>
+  <script src="lipsync.js"></script>
+  <script src="gestures.js"></script>
+  <script src="dist/bundle.js"></script>
+</body>
+</html>

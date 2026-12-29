@@ -1,0 +1,48 @@
+{
+  "mic": {
+    "index": 15,
+    "name": "Microphone (Logi C270 HD WebCam)",
+    "hostapi": "Windows WASAPI",
+    "hostapi_index": 2,
+    "default_samplerate": 48000.0,
+    "channels": 2
+  },
+  "speaker": {
+    "index": 12,
+    "name": "Speakers (Realtek(R) Audio)",
+    "hostapi": "Windows WASAPI",
+    "hostapi_index": 2,
+    "default_samplerate": 48000.0,
+    "channels": 2
+  },
+  "gain": 1.0,
+  "expected": "AFTER EARLY NIGHTFALL THE YELLOW LAMPS WOULD LIGHT UP HERE AND THERE THE SQUALID QUARTER OF THE BROTHELS",
+  "baseline_clean_src_final": "THE YELLOW LAMPS WOULD LIGHT UP HERE AND THERE THE SQUALID QUARTER OF THE BRAFFLEL",
+  "baseline_clean_src_wer": 0.2222222222222222,
+  "recognized": "S WOULD LIGHT UP HERE AND THERE THE SQUALID QUARTER OF THE BRAFFLS",
+  "partial": "S WOULD LIGHT UP HERE AND THERE THE SQUALID QUARTER OF THE BRAFFLS",
+  "wer": 0.3888888888888889,
+  "wer_delta_vs_clean_src": 0.16666666666666669,
+  "word_edits": 7,
+  "ref_words": 18,
+  "accuracy_1_minus_wer": 0.6111111111111112,
+  "endpoint": false,
+  "meta": {
+    "src_sr": 16000,
+    "playback_sr": 48000,
+    "capture_sr": 48000,
+    "gain": 1.0,
+    "captured_samples_48k": 379200,
+    "rms": 0.017922598868608475,
+    "peak": 0.09014163911342621,
+    "clip_pct": 0.0,
+    "clip_samples": 0
+  },
+  "silence_control": {
+    "rms": 0.00025255544460378587,
+    "partial": "",
+    "final": "",
+    "endpoint": true
+  },
+  "verdict": "PASS"
+}

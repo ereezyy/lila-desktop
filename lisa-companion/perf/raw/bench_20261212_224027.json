@@ -1,0 +1,117 @@
+[
+  {
+    "label": "cold",
+    "tt_first_event_s": 14.781,
+    "tt_first_content_s": 14.781,
+    "tt_first_thinking_s": null,
+    "tt_first_phrase_s": null,
+    "tt_first_audio_s": null,
+    "tt_first_playback_s": null,
+    "ttft_s": 14.781,
+    "tt_content_s": 14.781,
+    "total_s": 14.781,
+    "content": "Hey",
+    "thinking_content": "",
+    "thinking_tokens": 0,
+    "content_tokens": 1,
+    "tokens": 1,
+    "eval_count": 1,
+    "eval_duration_ns": 1000,
+    "prompt_eval_count": 61,
+    "prompt_eval_duration_ns": 298880000,
+    "tokens_per_second": 1000000.0,
+    "generation_throughput_tps": 1000000.0,
+    "prompt_throughput_tps": 204.1,
+    "prompt_eval_throughput_tps": 204.1,
+    "snap_before": {
+      "ts_monotonic": 119665.64,
+      "ts_wall": 1797136811.6384144,
+      "vram_used_mb": 3958,
+      "vram_total_mb": 24576,
+      "vram_free_mb": 20617,
+      "gpu_util_pct": 1,
+      "nvml_available": true,
+      "gpu_temp_c": 66,
+      "vram_bar1_used_mb": 32739,
+      "vram_peak_dedicated_mb": null,
+      "vram_peak_shared_mb": null,
+      "ram_used_mb": 12424,
+      "ram_avail_mb": 3413,
+      "ram_total_mb": 15838,
+      "ram_percent": 78.4,
+      "page_used_mb": 830,
+      "page_total_mb": 28672,
+      "commit_percent": 2.9,
+      "paging_pressure": "normal",
+      "cpu_percent": 15.2
+    },
+    "snap_after": {
+      "ts_monotonic": 119680.671,
+      "ts_wall": 1797136826.674005,
+      "vram_used_mb": 22067,
+      "vram_total_mb": 24576,
+      "vram_free_mb": 2508,
+      "gpu_util_pct": 1,
+      "nvml_available": true,
+      "gpu_temp_c": 66,
+      "vram_bar1_used_mb": 32739,
+      "vram_peak_dedicated_mb": null,
+      "vram_peak_shared_mb": null,
+      "ram_used_mb": 12900,
+      "ram_avail_mb": 2937,
+      "ram_total_mb": 15838,
+      "ram_percent": 81.5,
+      "page_used_mb": 830,
+      "page_total_mb": 33861,
+      "commit_percent": 2.5,
+      "paging_pressure": "normal",
+      "cpu_percent": 11.8
+    },
+    "peak_vram_dedicated_mb": 22067,
+    "peak_vram_shared_mb": null,
+    "residency_before": {
+      "resident": false
+    },
+    "residency_after": {
+      "resident": true,
+      "details": {
+        "name": "lisa-uncensored:latest",
+        "model": "lisa-uncensored:latest",
+        "size": 18685823548,
+        "digest": "c791619d672ff030a9c61b4b374c7b92762fd3bfe2af4a9008705efb38b02d48",
+        "details": {
+          "parent_model": "",
+          "format": "gguf",
+          "family": "qwen3moe",
+          "families": [
+            "qwen3moe"
+          ],
+          "parameter_size": "30.5B",
+          "quantization_level": "Q4_K_M"
+        },
+        "expires_at": "2026-12-12T22:50:26.6734743-06:00",
+        "size_vram": 18685823548,
+        "context_length": 4096,
+        "runner": "llamacpp"
+      }
+    },
+    "cold_load_s": 15.172,
+    "profile": "lisa-uncensored-4k",
+    "rep": 0,
+    "model": "lisa-uncensored:latest",
+    "num_ctx": 4096,
+    "think": false,
+    "ollama_version": "0.40.21",
+    "digest": "c791619d672ff030a9c61b4b374c7b92762fd3bfe2af4a9008705efb38b02d48",
+    "ts": 1797136826.8173976
+  },
+  {
+    "profile": "_cancel",
+    "cancel": {
+      "cancelled": true,
+      "cancel_latency_s": 0.0,
+      "cancel_total_s": 0.25
+    },
+    "ts": 1797136827.5564938
+  }
+]

@@ -1,0 +1,30 @@
+{
+  "duration_s": 30.0,
+  "turns_requested": 4,
+  "turns_completed": 0,
+  "turns_interrupted": 0,
+  "self_speech_triggers": 0,
+  "errors": 0,
+  "max_capture_q": 31,
+  "outstanding_leases_at_stop": 0,
+  "leaked_conversation_leases": 0,
+  "early_aec": null,
+  "late_aec": {
+    "t": 0.0,
+    "turns_requested": 0,
+    "turns_completed": 0,
+    "turns_interrupted": 0,
+    "self_speech_triggers": 0,
+    "errors": 0,
+    "active_leases": 0,
+    "conversation_leases": 0,
+    "capture_q": 0,
+    "max_capture_q": 0,
+    "playback_active": false,
+    "aec_suppression_db": null,
+    "drift_ratio": 1.0,
+    "cap_samples": 0,
+    "play_samples": 0
+  },
+  "verdict": "FAIL"
+}

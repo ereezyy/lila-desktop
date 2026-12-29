@@ -1,0 +1,42 @@
+{
+  "mic": {
+    "index": 15,
+    "name": "Microphone (Logi C270 HD WebCam)",
+    "hostapi": "Windows WASAPI",
+    "hostapi_index": 2,
+    "default_samplerate": 48000.0,
+    "channels": 2
+  },
+  "speaker": {
+    "index": 12,
+    "name": "Speakers (Realtek(R) Audio)",
+    "hostapi": "Windows WASAPI",
+    "hostapi_index": 2,
+    "default_samplerate": 48000.0,
+    "channels": 2
+  },
+  "gain": 1.0,
+  "expected": "THE YELLOW LAMPS WOULD LIGHT UP HERE AND THERE THE SQUALID QUARTER OF THE BRAFFLEL",
+  "recognized": "ULAR LAMPS WOULD LIGHT UP HERE AND THERE THE SWALLOWED QUARTER OF THE BROTHELS",
+  "partial": "ULAR LAMPS WOULD LIGHT UP HERE AND THERE THE SWALLOWED QUARTER OF THE BROTHELS",
+  "word_accuracy": 0.7692307692307693,
+  "endpoint": false,
+  "meta": {
+    "src_sr": 16000,
+    "playback_sr": 48000,
+    "capture_sr": 48000,
+    "gain": 1.0,
+    "captured_samples_48k": 380160,
+    "rms": 0.016996871680021286,
+    "peak": 0.0912884846329689,
+    "clip_pct": 0.0,
+    "clip_samples": 0
+  },
+  "silence_control": {
+    "rms": 0.00054437096696347,
+    "partial": "",
+    "final": "",
+    "endpoint": true
+  },
+  "verdict": "PASS"
+}

@@ -1,0 +1,6 @@
+[profiles.lisa-uncensored-4k]
+model = "lisa-uncensored:latest"
+ctx = 4096
+thinking = false
+keep_alive = "10m"
+desc = "locked: warm residency, 4096 ctx, think=false"

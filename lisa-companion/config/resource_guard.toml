@@ -1,0 +1,25 @@
+# Resource Guard config — derived from measured workload 21.7GB VRAM, 2.3GB free
+[guard]
+vram_total_mb = 24576
+vram_workload_mb = 22200
+vram_free_measured_mb = 2376
+vram_headroom_mb = 1500
+ram_headroom_mb = 1536
+hysteresis_s = 5.0
+recovery_hold_s = 10.0
+constrained_vram_free_pct = 8.0
+critical_vram_free_pct = 4.0
+constrained_ram_pct = 85.0
+critical_ram_pct = 92.0
+warm_model = "lisa-uncensored:latest"
+warm_ctx = 4096
+
+[priorities]
+audio = 1
+conversation = 2
+render = 3
+bg = 4
+nonessential = 5
+asr = 1
+tts = 1
+deliberative = 4

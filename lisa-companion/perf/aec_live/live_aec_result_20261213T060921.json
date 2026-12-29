@@ -1,0 +1,11 @@
+{
+  "echo_erle_db": "17.835405",
+  "raw_mic_rms": 0.01813657209277153,
+  "cleaned_rms": 0.002344731241464615,
+  "user_retained_ratio": "0.99999887",
+  "overlap_retained_ratio": "0.49858516",
+  "lisa_wav": "0.wav",
+  "user_wav": "1.wav",
+  "user_injection": "electronically mixed (NOT a physical human interruption)",
+  "verdict": "PASS"
+}

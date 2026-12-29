@@ -8,13 +8,19 @@ __pycache__/
 
 # deps
 node_modules/
+.venv/
 
 # personal data (memory/logs) — backed up separately, not in code history
 brain/
 
 # logs + generated artifacts
 *.log
+*.err
+logs/
 shot_*.png
+
+# local scratch
+_tmp_*.py
 
 # large binary assets
 models/

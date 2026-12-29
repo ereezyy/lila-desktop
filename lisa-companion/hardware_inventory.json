@@ -1,0 +1,35 @@
+{
+  "captured_at": "2026-12-12T20:35:28Z",
+  "os": { "version": "Windows 11 x64", "build": "unknown (W11)" },
+  "cpu": { "note": "Get-CimInstance Win32_Processor pending full read; placeholder", "total_ram_bytes": 16607416320, "total_ram_gb": 15.47 },
+  "gpu": {
+    "count": 1,
+    "devices": [{
+      "index": 0,
+      "name": "NVIDIA GeForce RTX 3090",
+      "vram_total_mb": 24576,
+      "vram_used_idle_mb": 3747,
+      "vram_free_idle_mb": 20829,
+      "driver": "610.88",
+      "cuda_umd": "13.3",
+      "mode": "WDDM",
+      "perf": "P2",
+      "temp_c_idle": 66,
+      "power_w_idle": 129
+    }],
+    "note": "Single 3090 measured; directive spec of 24GB holds but 2×GPU assumption invalid. Second 'GPU' in Blender log was CUDA virtual device."
+  },
+  "ram_constraint": "CRITICAL: 16GB total vs 30.5B Q4_K_M (18GB disk, ~10-14GB RAM resident + KV cache) + Godot + TTS leaves <2GB headroom. Recommend 32GB upgrade; implement CPU offload + quantized residency interim.",
+  "inference_backend": {
+    "type": "Ollama",
+    "api": "http://127.0.0.1:11434/v1",
+    "models": {
+      "lisa-uncensored": { "arch": "qwen3moe", "params_b": 30.5, "quant": "Q4_K_M", "ctx": 262144, "num_ctx": 32768, "size_gb": 18, "capabilities": ["tools","thinking","completion"] },
+      "lisa-small": { "size_gb": 1.6 },
+      "lisa": { "size_gb": 18 }
+    },
+    "resident": "none (cold)"
+  },
+  "runtimes": { "python": "3.14.9", "node": "v22.23.5", "blender": "5.3", "godot": "NOT_INSTALLED", "cuda_toolkit_nvcc": "MISSING" },
+  "repos": { "hermes-work": ["archive","autonomy","blender-academy","blender-scenes","OpenAvatarChat","personaplex","research-engine"], "lisa-companion": "D:/hermes-work/lisa-companion" }
+}

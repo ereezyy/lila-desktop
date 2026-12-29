@@ -1,0 +1,100 @@
+{
+  "turns_requested": 10,
+  "turns_passed": 10,
+  "turns_failed": 0,
+  "avg_turn_s": 0.99,
+  "leaked_conversation_leases": 0,
+  "results": [
+    {
+      "turn": 1,
+      "gen_completed": true,
+      "speech_completed": true,
+      "lease_released": true,
+      "elapsed_s": 1.08,
+      "gen_events": 1,
+      "speech_events": 1
+    },
+    {
+      "turn": 2,
+      "gen_completed": true,
+      "speech_completed": true,
+      "lease_released": true,
+      "elapsed_s": 0.83,
+      "gen_events": 1,
+      "speech_events": 1
+    },
+    {
+      "turn": 3,
+      "gen_completed": true,
+      "speech_completed": true,
+      "lease_released": true,
+      "elapsed_s": 1.39,
+      "gen_events": 1,
+      "speech_events": 1
+    },
+    {
+      "turn": 4,
+      "gen_completed": true,
+      "speech_completed": true,
+      "lease_released": true,
+      "elapsed_s": 1.05,
+      "gen_events": 1,
+      "speech_events": 1
+    },
+    {
+      "turn": 5,
+      "gen_completed": true,
+      "speech_completed": true,
+      "lease_released": true,
+      "elapsed_s": 0.94,
+      "gen_events": 1,
+      "speech_events": 1
+    },
+    {
+      "turn": 6,
+      "gen_completed": true,
+      "speech_completed": true,
+      "lease_released": true,
+      "elapsed_s": 0.94,
+      "gen_events": 1,
+      "speech_events": 1
+    },
+    {
+      "turn": 7,
+      "gen_completed": true,
+      "speech_completed": true,
+      "lease_released": true,
+      "elapsed_s": 0.95,
+      "gen_events": 1,
+      "speech_events": 1
+    },
+    {
+      "turn": 8,
+      "gen_completed": true,
+      "speech_completed": true,
+      "lease_released": true,
+      "elapsed_s": 0.83,
+      "gen_events": 1,
+      "speech_events": 1
+    },
+    {
+      "turn": 9,
+      "gen_completed": true,
+      "speech_completed": true,
+      "lease_released": true,
+      "elapsed_s": 0.99,
+      "gen_events": 1,
+      "speech_events": 1
+    },
+    {
+      "turn": 10,
+      "gen_completed": true,
+      "speech_completed": true,
+      "lease_released": true,
+      "elapsed_s": 0.94,
+      "gen_events": 1,
+      "speech_events": 1
+    }
+  ],
+  "verdict": "PASS"
+}

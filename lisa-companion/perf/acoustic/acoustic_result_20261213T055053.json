@@ -1,0 +1,42 @@
+{
+  "mic": {
+    "index": 15,
+    "name": "Microphone (Logi C270 HD WebCam)",
+    "hostapi": "Windows WASAPI",
+    "hostapi_index": 2,
+    "default_samplerate": 48000.0,
+    "channels": 2
+  },
+  "speaker": {
+    "index": 12,
+    "name": "Speakers (Realtek(R) Audio)",
+    "hostapi": "Windows WASAPI",
+    "hostapi_index": 2,
+    "default_samplerate": 48000.0,
+    "channels": 2
+  },
+  "gain": 1.0,
+  "expected": "THE YELLOW LAMPS WOULD LIGHT UP HERE AND THERE THE SQUALID QUARTER OF THE BRAFFLEL",
+  "recognized": "S WOULD LIGHT UP HERE AND THERE THE SWALLING CORNER OF THE RIVALS",
+  "partial": "S WOULD LIGHT UP HERE AND THERE THE SWALLING CORNER OF THE RIVALS",
+  "word_accuracy": 0.6153846153846154,
+  "endpoint": false,
+  "meta": {
+    "src_sr": 16000,
+    "playback_sr": 48000,
+    "capture_sr": 48000,
+    "gain": 1.0,
+    "captured_samples_48k": 380160,
+    "rms": 0.0036816669162362814,
+    "peak": 0.09127631038427353,
+    "clip_pct": 0.0,
+    "clip_samples": 0
+  },
+  "silence_control": {
+    "rms": 0.0001859883195720613,
+    "partial": "S WOULD LIGHT UP HERE AND THERE THE SWALLING CORNER OF THE RIVALS",
+    "final": "S WOULD LIGHT UP HERE AND THERE THE SWALLING CORNER OF THE RIVALS",
+    "endpoint": true
+  },
+  "verdict": "PASS"
+}

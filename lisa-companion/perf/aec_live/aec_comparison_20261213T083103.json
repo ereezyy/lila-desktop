@@ -1,0 +1,18 @@
+{
+  "lisa_wav": "0.wav",
+  "expected": "AFTER EARLY NIGHTFALL THE YELLOW LAMPS WOULD LIGHT UP HERE AND THERE THE SQUALID QUARTER OF THE BROTHELS",
+  "recognized": "LY NIGHTFALL THE YELLOW LAMPS WOULD LIGHT UP HERE AND THERE THE SQUALID QUARTER OF THE BRAFFLS",
+  "noise_rms": 0.0005091003840789199,
+  "echo_rms": 0.04918259382247925,
+  "echo_to_noise_db": 39.7,
+  "residual_rms": 0.007096875458955765,
+  "erle_db": 16.8,
+  "erle_threshold_db": 6.0,
+  "echo_noise_threshold_db": 6.0,
+  "positive_control_ok": true,
+  "speaker_device": 12,
+  "mic_device": 15,
+  "mic_gain": 1.0,
+  "speaker_volume": "fixed (no gain applied)",
+  "verdict": "PASS"
+}

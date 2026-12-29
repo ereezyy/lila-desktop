@@ -1,8 +1,10 @@
 # Lila — desktop companion (voice brain)
 
 **Current:** the Electron app in `desktop/` is the product — avatar, voice, chat, real
-tool use (Phase 7), screen + Chrome control (Phase 8), and a human interface that delivers
-verified briefs, collects approvals, and carries his priorities (Phase 9).
+tool use (Phase 7), screen + Chrome control (Phase 8), a human interface that delivers
+verified briefs, collects approvals, and carries his priorities (Phase 9), and the
+updated desktop shell (`main.cjs`) with Live Recap, persisted avatar/panel geometry, and
+avatar/panel resizing.
 See [`desktop/PHASE7.md`](desktop/PHASE7.md), [`desktop/PHASE8.md`](desktop/PHASE8.md),
 [`desktop/PHASE9.md`](desktop/PHASE9.md).
 
@@ -10,11 +12,15 @@ See [`desktop/PHASE7.md`](desktop/PHASE7.md), [`desktop/PHASE8.md`](desktop/PHAS
 cd desktop
 npm install
 npm start          # the companion
-npm test           # 39 unit/integration tests
-npm run prove      # 13 verification scenarios inside the real app
+npm test           # 71 unit/integration tests
+npm run prove      # 13 verification scenarios inside the real app (12 pass; 1 needs the Gmail API enabled)
 ```
 
 The Python script below is the original voice loop, kept as a fallback.
+
+**Update applied 29 Dec 2026:** `desktop/package.json` now matches the pending update —
+the default Electron entry is `main.cjs`, and the suite includes the Live Recap and UI
+settings tests. See [`docs/DESKTOP-UPDATE-2026-12-29.md`](docs/DESKTOP-UPDATE-2026-12-29.md).
 
 Voice loop only, for now: **mic → Deepgram STT → Venice LLM → Deepgram TTS → speakers.**
 Every API leg is verified live against the keys in `.env`. The mic/speaker path is
